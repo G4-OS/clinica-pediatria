@@ -72,6 +72,13 @@ const columns: Record<ImportKind, Column[]> = {
     { key: 'insurer', label: 'Convênio', required: true, example: 'Unimed Exemplo' },
     { key: 'card_number', label: 'Carteirinha', example: '' },
     {
+      key: 'cpf',
+      label: 'CPF do paciente',
+      example: '',
+      hint: 'Com ou sem pontuação. Não pode se repetir entre pacientes.',
+    },
+    { key: 'company', label: 'Empresa do plano (plano empresarial)', example: '' },
+    {
       key: 'specialties',
       label: 'Especialidades do pedido (separadas por vírgula)',
       example: 'Fonoaudiologia, Psicologia',
@@ -346,6 +353,8 @@ function toInput(kind: ImportKind, row: Record<string, unknown>, refs: Refs) {
         'Importe ou cadastre o convênio antes.',
       ),
       card_number: text(row.card_number),
+      cpf: text(row.cpf),
+      company: text(row.company),
       metadata: {
         specialties: list(row.specialties).map((s) =>
           lookup(
@@ -369,6 +378,8 @@ const fieldLabels: Record<string, string> = {
   guardian: 'Responsável',
   phone: 'Telefone',
   card_number: 'Carteirinha',
+  cpf: 'CPF',
+  company: 'Empresa do plano',
   hourly_rate: 'Valor da hora',
   duration: 'Duração da sessão',
   session_value: 'Valor da sessão',

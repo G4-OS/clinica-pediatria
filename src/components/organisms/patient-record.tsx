@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { RecordActions, RemoveDocumentButton } from './record-lifecycle';
 import { z } from 'zod';
 import { api, post } from '@/lib/client';
-import { clinicalSchema, labels } from '@/lib/schemas';
+import { clinicalSchema, formatCpf, labels } from '@/lib/schemas';
 import { dateLabel, timeLabel, type Entity } from '@/lib/types';
 import { useNotices } from '@/stores/workspace';
 import { PatientOperations } from './patient-operations';
@@ -73,7 +73,11 @@ export function PatientRecord({
           <p>
             {patient.guardian} · {patient.phone}
           </p>
-          <small>Nascimento: {dateLabel(patient.birth_date)}</small>
+          <small>
+            Nascimento: {dateLabel(patient.birth_date)}
+            {patient.cpf ? ` · CPF ${formatCpf(String(patient.cpf))}` : ''}
+            {patient.company ? ` · Empresa: ${patient.company}` : ''}
+          </small>
         </div>
         <div className="record-header-actions">
           {record && record.active === false && <Badge value="neutral" label="Com alta" />}

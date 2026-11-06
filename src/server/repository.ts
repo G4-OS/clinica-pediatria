@@ -139,7 +139,16 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
         string
       >
     )[resource] || 'name';
-  if (search && resource !== 'appointments') {
+  if (search && resource === 'patients') {
+    // Paciente: por nome, responsável, carteirinha, empresa do plano ou CPF (só os números).
+    values.push('%' + search.replace(/[%_\\]/g, '\\$&') + '%');
+    const like = `$${values.length}`;
+    const digits = search.replace(/\D/g, '');
+    values.push(digits ? digits + '%' : null);
+    conditions.push(
+      `(x.name ILIKE ${like} OR x.guardian ILIKE ${like} OR x.card_number ILIKE ${like} OR x.company ILIKE ${like} OR ($${values.length}::text IS NOT NULL AND x.cpf LIKE $${values.length}))`,
+    );
+  } else if (search && resource !== 'appointments') {
     values.push('%' + search.replace(/[%_\\]/g, '\\$&') + '%');
     conditions.push(`x.${searchField} ILIKE $${values.length}`);
   }
@@ -173,9 +182,7 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
     }
     if (params.get('specialty')) {
       values.push(params.get('specialty'));
-      conditions.push(
-        `EXISTS(SELECT 1 FROM professionals pf WHERE pf.tenant_id=x.tenant_id AND pf.id=x.professional_id AND pf.specialty=$${values.length})`,
-      );
+      conditions.push(`x.specialty=$${values.length}`);
     }
   }
   if (resource === 'appointments' && params.get('status')) {
@@ -246,7 +253,7 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
         : '';
   const extras =
     resource === 'appointments'
-      ? ',p.name AS patient_name,pr.name AS professional_name,pr.specialty,r.name AS room_name'
+      ? ',p.name AS patient_name,pr.name AS professional_name,r.name AS room_name'
       : resource === 'audit'
         ? ',au.name AS actor_name'
         : resource === 'conversations'

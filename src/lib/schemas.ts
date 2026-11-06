@@ -36,6 +36,28 @@ const date = z.iso.date();
 /** Número obrigatório: campo vazio no formulário é recusado em vez de virar 0. */
 const requiredNumber = (n: z.ZodNumber) =>
   z.preprocess((v) => (v === '' || v === null || v === undefined ? undefined : Number(v)), n);
+/** CPF válido pelos dígitos verificadores (só os 11 números). */
+export function validCpf(digits: string) {
+  if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false;
+  const check = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(digits[i]) * (len + 1 - i);
+    const rest = (sum * 10) % 11;
+    return (rest === 10 ? 0 : rest) === Number(digits[len]);
+  };
+  return check(9) && check(10);
+}
+export const formatCpf = (digits: string) =>
+  digits.length === 11
+    ? `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
+    : digits;
+/** CPF opcional: aceita com ou sem pontuação e guarda só os números. */
+export const cpf = z
+  .string()
+  .max(20)
+  .default('')
+  .transform((v) => v.replace(/\D/g, ''))
+  .refine((v) => v === '' || validCpf(v), 'CPF inválido.');
 export const patientSchema = z
   .object({
     name: text,
@@ -48,6 +70,8 @@ export const patientSchema = z
     insurer_id: uuid,
     unit_id: uuid,
     card_number: z.string().max(80).default(''),
+    cpf,
+    company: z.string().trim().max(120).default(''),
     metadata: z
       .object({
         specialties: z.array(specialtyCode).default([]),
@@ -130,6 +154,8 @@ export const appointmentSchema = z
     unit_id: uuid,
     patient_id: uuid,
     professional_id: uuid,
+    /** Especialidade do atendimento: a principal do profissional (padrão) ou uma alternativa dele. */
+    specialty: z.union([specialtyCode, z.literal('')]).optional(),
     starts_at: z.iso.datetime({ offset: true }),
     duration: z.coerce.number().int().min(15).max(240),
     location: z.enum(['CLINIC', 'HOME']).default('CLINIC'),

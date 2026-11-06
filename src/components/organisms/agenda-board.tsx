@@ -116,7 +116,11 @@ export function AgendaBoard({
     (p) =>
       (!professional || p.id === professional) &&
       (!room || p.room_id === room) &&
-      (!specialty || p.specialty === specialty),
+      // Pelo filtro de especialidade entram a principal do profissional e as alternativas que ele
+      // atende na data (ex.: fisioterapeuta com sessão de psicomotricidade).
+      (!specialty ||
+        p.specialty === specialty ||
+        events.some((a) => a.professional_id === p.id && a.specialty === specialty)),
   );
   function go(delta: number) {
     setDate(

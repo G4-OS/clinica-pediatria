@@ -33,7 +33,7 @@ export async function dashboard(ctx: Context, unit: string) {
     [ctx.tenantId, unit, clinicRoles.includes(ctx.role)],
   );
   const [risk] = await query(
-    `SELECT coalesce(sum(session_amount(a.tenant_id,i.id,pr.specialty,extract(epoch FROM(a.ends_at-a.starts_at))/60,i.rules)),0)::float AS amount FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id JOIN insurers i ON i.id=p.insurer_id AND i.tenant_id=p.tenant_id WHERE a.tenant_id=$1 AND a.unit_id=$2 AND a.starts_at<=now() AND a.status NOT IN('CANCELLED','ABSENT') AND (i.rules->>'token_required'='true' AND a.authorization_status='PENDING' OR i.rules->>'signature_required'='true' AND a.signature_evidence IS NULL)`,
+    `SELECT coalesce(sum(session_amount(a.tenant_id,i.id,a.specialty,extract(epoch FROM(a.ends_at-a.starts_at))/60,i.rules)),0)::float AS amount FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id JOIN insurers i ON i.id=p.insurer_id AND i.tenant_id=p.tenant_id WHERE a.tenant_id=$1 AND a.unit_id=$2 AND a.starts_at<=now() AND a.status NOT IN('CANCELLED','ABSENT') AND (i.rules->>'token_required'='true' AND a.authorization_status='PENDING' OR i.rules->>'signature_required'='true' AND a.signature_evidence IS NULL)`,
     [ctx.tenantId, unit],
   );
   const [occupancy] = await query(

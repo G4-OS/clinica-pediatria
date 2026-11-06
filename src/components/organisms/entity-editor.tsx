@@ -61,6 +61,16 @@ export function EntityEditor({
         ),
       },
       { name: 'card_number', label: 'Carteirinha' },
+      {
+        name: 'cpf',
+        label: 'CPF do paciente',
+        hint: 'Identifica o paciente mesmo quando a carteirinha muda.',
+      },
+      {
+        name: 'company',
+        label: 'Empresa do plano (planos empresariais)',
+        hint: 'Permite localizar todos os pacientes vinculados a uma empresa.',
+      },
       { name: 'metadata.order_expires', label: 'Validade do pedido', type: 'date' },
       {
         name: 'metadata.specialties',
@@ -225,6 +235,12 @@ export function EntityEditor({
         hint: 'Digite o nome ou a especialidade.',
       },
       {
+        name: 'specialty',
+        label: 'Especialidade do atendimento',
+        type: 'professional-specialty',
+        unitId,
+      },
+      {
         name: 'local_start',
         label: 'Data e hora (horário da unidade)',
         type: 'datetime-local',
@@ -282,6 +298,7 @@ export function EntityEditor({
       unit_id: unitId,
       patient_id: '',
       professional_id: '',
+      specialty: '',
       duration: Math.min(60, rules.max_clinic_duration),
       occurrences: 1,
       appointment_kind: 'SESSION',

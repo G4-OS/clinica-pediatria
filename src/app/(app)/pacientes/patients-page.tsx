@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
-import { labels, specialtyOptions } from '@/lib/schemas';
+import { formatCpf, labels, specialtyOptions } from '@/lib/schemas';
 import { dateLabel, type Entity } from '@/lib/types';
 import { canOperateFrontDesk } from '@/lib/navigation';
 import { Button } from '@/components/atoms/button';
@@ -53,7 +53,20 @@ export function PatientsPage() {
     {
       key: 'insurer_id',
       label: 'Convênio',
-      render: (r) => lookups.insurers.find((i) => i.id === r.insurer_id)?.name || 'Convênio',
+      render: (r) => (
+        <>
+          <span>{lookups.insurers.find((i) => i.id === r.insurer_id)?.name || 'Convênio'}</span>
+          <small>
+            {[
+              r.card_number ? 'Carteirinha ' + r.card_number : '',
+              r.cpf ? 'CPF ' + formatCpf(String(r.cpf)) : '',
+              r.company ? r.company : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </small>
+        </>
+      ),
     },
     {
       key: 'metadata',

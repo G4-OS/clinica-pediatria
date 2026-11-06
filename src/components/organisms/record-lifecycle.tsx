@@ -74,6 +74,8 @@ const fieldNames: Record<string, string> = {
   birth_date: 'Nascimento',
   insurer_id: 'Convênio',
   card_number: 'Carteirinha',
+  cpf: 'CPF',
+  company: 'Empresa do plano',
   unit_id: 'Unidade',
   active: 'Ativo',
   discharge_reason: 'Motivo da alta',

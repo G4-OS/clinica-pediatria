@@ -38,8 +38,8 @@ export async function directory(ctx: Context, params: URLSearchParams) {
     permit(ctx, receptionRoles);
     return {
       data: await query(
-        "SELECT id,id::text AS value,name||' · '||guardian AS label,guardian FROM patients WHERE tenant_id=$1 AND unit_id=$2 AND (name ILIKE $3 OR guardian ILIKE $3) AND ($4::uuid IS NULL OR id=$4) ORDER BY name LIMIT 200",
-        [ctx.tenantId, unit, q, only],
+        "SELECT id,id::text AS value,name||' · '||guardian AS label,guardian FROM patients WHERE tenant_id=$1 AND unit_id=$2 AND (name ILIKE $3 OR guardian ILIKE $3 OR card_number ILIKE $3 OR ($5::text<>'' AND cpf LIKE $5||'%')) AND ($4::uuid IS NULL OR id=$4) ORDER BY name LIMIT 200",
+        [ctx.tenantId, unit, q, only, (params.get('q') || '').replace(/\D/g, '')],
       ),
     };
   }
@@ -48,7 +48,9 @@ export async function directory(ctx: Context, params: URLSearchParams) {
     permit(ctx, receptionRoles);
     return {
       data: await query(
-        "SELECT p.id,p.id::text AS value,p.name||' · '||coalesce(s.name,p.specialty) AS label,p.specialty FROM professionals p LEFT JOIN specialties s ON s.tenant_id=p.tenant_id AND s.code=p.specialty WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.active=true AND (p.name ILIKE $3 OR coalesce(s.name,p.specialty) ILIKE $3) AND ($4::uuid IS NULL OR p.id=$4) ORDER BY p.name LIMIT 200",
+        // specialties: principal + alternativas do perfil ("Também atua em"), na ordem; o
+        // agendamento oferece essa lista para escolher a especialidade do atendimento.
+        "SELECT p.id,p.id::text AS value,p.name||' · '||coalesce(s.name,p.specialty) AS label,p.specialty,array_prepend(p.specialty,coalesce(pp.secondary_specialties,'{}')) AS specialties FROM professionals p LEFT JOIN specialties s ON s.tenant_id=p.tenant_id AND s.code=p.specialty LEFT JOIN professional_profiles pp ON pp.tenant_id=p.tenant_id AND pp.professional_id=p.id WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.active=true AND (p.name ILIKE $3 OR coalesce(s.name,p.specialty) ILIKE $3 OR EXISTS(SELECT 1 FROM specialties s2 WHERE s2.tenant_id=p.tenant_id AND s2.code=ANY(coalesce(pp.secondary_specialties,'{}')) AND s2.name ILIKE $3)) AND ($4::uuid IS NULL OR p.id=$4) ORDER BY p.name LIMIT 200",
         [ctx.tenantId, unit, q, only],
       ),
     };

@@ -22,6 +22,21 @@ export async function assertSpecialties(tenantId: string, codes: unknown[], c?: 
   if (bad.length)
     throw new ApiError(422, `Especialidade inexistente ou desativada: ${bad.join(', ')}.`);
 }
+/**
+ * Especialidades em que um profissional atende: a principal (cadastro) e as alternativas do
+ * perfil ("Também atua em"). É a lista oferecida ao agendar e aceita pelo servidor.
+ */
+export async function professionalSpecialties(
+  c: PoolClient | undefined,
+  tenantId: string,
+  prof: { id: string; specialty: string },
+): Promise<string[]> {
+  const [profile] = await run(c)(
+    'SELECT secondary_specialties FROM professional_profiles WHERE tenant_id=$1 AND professional_id=$2',
+    [tenantId, prof.id],
+  );
+  return [...new Set([prof.specialty, ...(profile?.secondary_specialties || [])])];
+}
 export async function isSharedSpecialty(tenantId: string, code: string, c?: PoolClient) {
   const [s] = await run(c)('SELECT shared_room FROM specialties WHERE tenant_id=$1 AND code=$2', [
     tenantId,

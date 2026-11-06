@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { checkExtraConstraints, appointmentHooks } from './scheduling';
 import { assertLedgerEditable } from './operational-lifecycle';
 import { recordVersion, ensureBaseline } from './lifecycle';
-import { assertSpecialties, isSharedSpecialty } from './specialties';
+import { assertSpecialties, isSharedSpecialty, professionalSpecialties } from './specialties';
 import { requiredTokens } from './session-evidence';
 import { reviewPayout, requireApprovedPayout } from './payouts';
 import { tenantRules, unitRules, unitTimezone } from './clinic-rules';
@@ -102,6 +102,13 @@ async function validateRelations(
     );
     if (duplicates.rowCount)
       throw new ApiError(409, 'Já existe paciente com este nome e nascimento na unidade.');
+    if (data.cpf) {
+      const sameCpf = await c.query(
+        'SELECT id FROM patients WHERE tenant_id=$1 AND cpf=$2 AND ($3::uuid IS NULL OR id<>$3)',
+        [ctx.tenantId, data.cpf, existingId || null],
+      );
+      if (sameCpf.rowCount) throw new ApiError(409, 'Já existe paciente com este CPF.');
+    }
     const {
       rows: [insurer],
     } = await c.query('SELECT id,active FROM insurers WHERE id=$1 AND tenant_id=$2', [
@@ -360,7 +367,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
       }
       const appointments = (
         await c.query(
-          'SELECT a.*,pr.name AS professional_name,pr.specialty FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 ORDER BY starts_at DESC LIMIT 100',
+          'SELECT a.*,pr.name AS professional_name FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 ORDER BY starts_at DESC LIMIT 100',
           [ctx.tenantId, id],
         )
       ).rows.map((a) => (clinicRoles.includes(ctx.role) ? a : { ...a, evolution: undefined }));
@@ -495,7 +502,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
       const {
         rows: [extra],
       } = await c.query(
-        'SELECT p.name AS patient_name,pr.name AS professional_name,pr.specialty,i.rules FROM patients p JOIN professionals pr ON pr.tenant_id=p.tenant_id AND pr.id=$3 JOIN insurers i ON i.tenant_id=p.tenant_id AND i.id=p.insurer_id WHERE p.tenant_id=$1 AND p.id=$2',
+        'SELECT p.name AS patient_name,pr.name AS professional_name,i.rules FROM patients p JOIN professionals pr ON pr.tenant_id=p.tenant_id AND pr.id=$3 JOIN insurers i ON i.tenant_id=p.tenant_id AND i.id=p.insurer_id WHERE p.tenant_id=$1 AND p.id=$2',
         [ctx.tenantId, row.patient_id, row.professional_id],
       );
       Object.assign(row, extra);
@@ -521,6 +528,14 @@ export async function createAppointmentsWithClient(
   const prof = await scopeRow(c, ctx, 'professionals', d.professional_id, true),
     pat = await scopeRow(c, ctx, 'patients', d.patient_id, true);
   const room = await scopeRow(c, ctx, 'rooms', prof.room_id, true);
+  // Especialidade do atendimento: a principal do profissional ou uma das alternativas do perfil
+  // ("Também atua em"). Fica gravada no agendamento e vale para guia, valor e relatórios.
+  const specialty = d.specialty || prof.specialty;
+  if (!(await professionalSpecialties(c, ctx.tenantId, prof)).includes(specialty))
+    throw new ApiError(
+      422,
+      `${prof.name} não atende em ${specialty} (veja o perfil do profissional).`,
+    );
   if (d.conversation_id) {
     const conv = await scopeRow(c, ctx, 'conversations', d.conversation_id);
     if (
@@ -567,15 +582,15 @@ export async function createAppointmentsWithClient(
         : 'A duração deve seguir o contrato do convênio: ' + insurer.rules.duration + ' min.',
     );
   if (
-    pat.metadata.fixed_professionals?.[prof.specialty] &&
-    pat.metadata.fixed_professionals[prof.specialty] !== prof.id &&
+    pat.metadata.fixed_professionals?.[specialty] &&
+    pat.metadata.fixed_professionals[specialty] !== prof.id &&
     d.reason.length < 10
   )
     throw new ApiError(
       422,
       'O paciente possui profissional fixo para esta área. Justifique a troca.',
     );
-  if (!(pat.metadata.specialties || []).includes(prof.specialty))
+  if (!(pat.metadata.specialties || []).includes(specialty))
     throw new ApiError(422, 'A especialidade não consta no pedido do paciente.');
   if (d.replacement_credit_id && d.occurrences !== 1)
     throw new ApiError(422, 'Uma reposição utiliza um crédito por vez.');
@@ -631,7 +646,7 @@ export async function createAppointmentsWithClient(
       conflict.patient_count ||
       (!home && conflict.room_count >= room.capacity) ||
       conflict.professional_count >=
-        (home ? 1 : (await isSharedSpecialty(ctx.tenantId, prof.specialty, c)) ? room.capacity : 1)
+        (home ? 1 : (await isSharedSpecialty(ctx.tenantId, specialty, c)) ? room.capacity : 1)
     )
       throw new ApiError(
         409,
@@ -642,7 +657,7 @@ export async function createAppointmentsWithClient(
     const {
       rows: [row],
     } = await c.query(
-      'INSERT INTO appointments(tenant_id,unit_id,patient_id,professional_id,room_id,starts_at,ends_at,series_id,appointment_kind,replacement_credit_id,reason,conversation_id,location) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *',
+      'INSERT INTO appointments(tenant_id,unit_id,patient_id,professional_id,room_id,starts_at,ends_at,series_id,appointment_kind,replacement_credit_id,reason,conversation_id,location,specialty) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *',
       [
         ctx.tenantId,
         d.unit_id,
@@ -657,6 +672,7 @@ export async function createAppointmentsWithClient(
         d.reason || null,
         d.conversation_id || null,
         d.location,
+        specialty,
       ],
     );
     rows.push(row);
@@ -793,14 +809,13 @@ export async function appointmentEvent(ctx: Context, id: string, input: unknown)
           422,
           `A sessão só pode ser iniciada a partir de ${early_start_minutes} min antes do horário.`,
         );
-      const prof = await scopeRow(c, ctx, 'professionals', a.professional_id);
       const { rowCount } = await c.query(
         "SELECT id FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND status='IN_PROGRESS' AND id<>$3 AND NOT($4::boolean AND starts_at=$5 AND ends_at=$6 AND room_id=$7)",
         [
           ctx.tenantId,
           a.professional_id,
           id,
-          await isSharedSpecialty(ctx.tenantId, prof.specialty, c),
+          await isSharedSpecialty(ctx.tenantId, a.specialty, c),
           a.starts_at,
           a.ends_at,
           a.room_id,

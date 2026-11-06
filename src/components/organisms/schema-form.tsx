@@ -1,8 +1,17 @@
 'use client';
-import { useState } from 'react';
-import { useForm, Controller, type FieldValues, type Resolver } from 'react-hook-form';
+import { useEffect, useState } from 'react';
+import {
+  useForm,
+  useWatch,
+  Controller,
+  type Control,
+  type FieldValues,
+  type Resolver,
+} from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { z } from 'zod';
+import { api } from '@/lib/client';
+import { labels } from '@/lib/schemas';
 import { Input } from '../atoms/input';
 import { Button } from '../atoms/button';
 import { DirectorySelect } from '../molecules/directory-select';
@@ -21,6 +30,7 @@ export type Field = {
     | 'tags'
     | 'checkbox'
     | 'directory'
+    | 'professional-specialty'
     | 'week-hours';
   options?: { value: string; label: string }[];
   directoryKind?: string;
@@ -84,6 +94,20 @@ export function SchemaForm({
                     id={f.name}
                     kind={f.directoryKind || 'patients'}
                     unitId={f.unitId || ''}
+                    value={field.value || ''}
+                    onChange={field.onChange}
+                  />
+                )}
+              />
+            ) : f.type === 'professional-specialty' ? (
+              <Controller
+                name={f.name}
+                control={control}
+                render={({ field }) => (
+                  <ProfessionalSpecialtyField
+                    id={f.name}
+                    unitId={f.unitId || ''}
+                    control={control}
                     value={field.value || ''}
                     onChange={field.onChange}
                   />
@@ -181,6 +205,76 @@ export function SchemaForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * Especialidade do atendimento: acompanha o profissional escolhido no mesmo formulário e oferece
+ * só as especialidades em que ele atende (principal + "Também atua em"). Com uma única opção,
+ * ela é escolhida sozinha; com mais de uma, a principal vem selecionada e a recepção troca.
+ */
+function ProfessionalSpecialtyField({
+  id,
+  unitId,
+  control,
+  value,
+  onChange,
+}: {
+  id: string;
+  unitId: string;
+  control: Control<FieldValues>;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const professionalId = useWatch({ control, name: 'professional_id' }) as string | undefined;
+  const [options, setOptions] = useState<string[]>([]);
+  useEffect(() => {
+    if (!professionalId || !/^[0-9a-f-]{36}$/.test(professionalId)) {
+      setOptions([]);
+      return;
+    }
+    let active = true;
+    api<{ data: { specialties?: string[] }[] }>(
+      'directory?unit=' + unitId + '&kind=professionals&id=' + professionalId,
+    )
+      .then((r) => {
+        if (active) setOptions(r.data[0]?.specialties || []);
+      })
+      .catch(() => {
+        if (active) setOptions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [unitId, professionalId]);
+  useEffect(() => {
+    if (options.length && !options.includes(value)) onChange(options[0]);
+    if (!options.length && value) onChange('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options]);
+  return (
+    <>
+      <select
+        className="input"
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={options.length < 2}
+      >
+        {!options.length && <option value="">Escolha o profissional primeiro</option>}
+        {options.map((code) => (
+          <option key={code} value={code}>
+            {labels[code] || code}
+          </option>
+        ))}
+      </select>
+      {options.length > 1 && (
+        <small>
+          {options.length} especialidades deste profissional. A escolhida vai para a guia e o
+          faturamento.
+        </small>
+      )}
+    </>
   );
 }
 
