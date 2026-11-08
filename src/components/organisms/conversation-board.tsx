@@ -95,6 +95,7 @@ export function ConversationBoard({
               ['CLARIFYING', 'Complementando dados'],
               ['PROPOSAL', 'Proposta preparada'],
               ['ACCEPTED', 'Aceita pela família'],
+              ['RESOLVED', 'Resolvida pela IA'],
               ['HUMAN', 'Com a equipe'],
               ['COMPLETED', 'Concluída'],
             ].map(([v, l]) => (

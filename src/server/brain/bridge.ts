@@ -131,8 +131,32 @@ export const brainTransfer = (conversationId: string, queueCode: string, reason:
     fila: queueCode,
     motivo: reason,
   });
-export const brainClose = (conversationId: string, summary?: string) =>
+/** Encerramento pela equipe: por padrão a demanda foi resolvida; o motivo vai como texto curto. */
+export const brainClose = (
+  conversationId: string,
+  reason?: string,
+  outcome: 'RESOLVED' | 'ABANDONED' | 'REDIRECTED' | 'SPAM' | 'OTHER' = 'RESOLVED',
+) =>
   brainQuiet('encerrar_conversa', {
     referencia_externa: brainRef(conversationId),
-    ...(summary ? { resumo: summary } : {}),
+    desfecho: outcome,
+    ...(reason ? { motivo: reason.slice(0, 200) } : {}),
+  });
+
+/** Política de inatividade da clínica → configuração do brain (chamado ao salvar e no brain:sync). */
+export const brainInactivity = (s: {
+  enabled: boolean;
+  reminder_minutes: number;
+  reminder_text: string;
+  close_minutes: number;
+}) =>
+  brainQuiet('atualizar_configuracao', {
+    inatividade: s.enabled
+      ? {
+          lembrete_minutos: s.reminder_minutes,
+          texto_lembrete: s.reminder_text || null,
+          encerrar_minutos: s.close_minutes,
+          inclui_equipe: false,
+        }
+      : { lembrete_minutos: null, texto_lembrete: null, encerrar_minutos: null },
   });

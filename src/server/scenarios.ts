@@ -7,6 +7,7 @@ import { audit, managers } from './repository';
 import { normalize } from './professional-profiles';
 import { createSandbox, enqueueSandbox } from './sandbox';
 import { queueCodes } from './ai/contracts';
+import { pushScenarioToBrain } from './brain/sync';
 // Cenários da IA: situações recorrentes com orientação de como agir. A IA busca os publicados com consultar_cenarios;
 // cada cenário também é um teste (mensagem de teste + desfecho esperado) executado no Sandbox.
 const actions = ['ASK_USER', 'ANSWER', 'HANDOFF'] as const,
@@ -23,6 +24,8 @@ export const scenarioSchema = z
     expected_destination: z.enum(destinations).nullable().default(null),
     tags: z.array(z.string().trim().min(2).max(40)).max(12).default([]),
     agent_specialties: z.array(z.string().trim().min(2).max(40)).max(8).default([]),
+    /** Frases típicas da família ("quero trocar de terapeuta"): o brain aplica o cenário quando uma aparece na conversa. */
+    triggers: z.array(z.string().trim().min(3).max(120)).max(30).default([]),
   })
   .strict();
 const columns = [
@@ -36,6 +39,7 @@ const columns = [
   'expected_destination',
   'tags',
   'agent_specialties',
+  'triggers',
 ] as const;
 const forAgent = '(cardinality(agent_specialties)=0 OR $2=ANY(agent_specialties))';
 // Termos normalizados viram uma busca OU no PostgreSQL (stemming em português); etiquetas iguais pesam mais.
@@ -164,7 +168,7 @@ export async function saveScenario(ctx: Context, id: string | null, input: unkno
     d.expected_destination !== 'AI'
   )
     throw new ApiError(422, 'Sem encaminhamento, o destino esperado é a própria IA.');
-  return transaction(async (c) => {
+  const saved = await transaction(async (c) => {
     let row;
     if (id) {
       const s = await scenarioRow(c, ctx, id, true);
@@ -198,6 +202,8 @@ export async function saveScenario(ctx: Context, id: string | null, input: unkno
     );
     return row;
   });
+  await pushScenarioToBrain(saved);
+  return saved;
 }
 export async function setScenarioStatus(ctx: Context, id: string, input: unknown) {
   permit(ctx, managers);
@@ -208,7 +214,7 @@ export async function setScenarioStatus(ctx: Context, id: string, input: unknown
     })
     .strict()
     .parse(input);
-  return transaction(async (c) => {
+  const row = await transaction(async (c) => {
     const s = await scenarioRow(c, ctx, id, true);
     if (d.version !== s.version)
       throw new ApiError(409, 'O cenário mudou. Atualize antes de continuar.');
@@ -223,6 +229,8 @@ export async function setScenarioStatus(ctx: Context, id: string, input: unknown
     });
     return row;
   });
+  await pushScenarioToBrain(row);
+  return row;
 }
 
 // Teste: a mensagem de teste roda numa sessão de Sandbox própria; ao terminar, o desfecho é comparado com o esperado

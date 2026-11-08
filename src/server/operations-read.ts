@@ -183,6 +183,13 @@ export async function waitlist(ctx: Context, unit: string) {
   };
 }
 export const defaultSettings = {
+  /** Inatividade da família nas conversas com a IA (aplicada pelo brain-desk). Desligada até a clínica ligar. */
+  ai_inactivity: {
+    enabled: false,
+    reminder_minutes: 10,
+    reminder_text: 'Você ainda está aí? Se precisar de mais alguma coisa, é só me dizer.',
+    close_minutes: 30,
+  },
   automations: [
     { id: 'reminder', name: 'Lembrete na véspera', enabled: true, minutes_before: 1440 },
     {

@@ -10,6 +10,7 @@ import {
 import { Badge } from '@/components/atoms/badge';
 import { PageFrame } from '@/components/organisms/page-frame';
 import { EmailBoard } from '@/components/organisms/email-board';
+import { BrainCard } from '@/components/organisms/brain-card';
 import { useWorkspaceContext } from '@/components/templates/workspace-context';
 import { canManageClinic } from '@/lib/navigation';
 
@@ -55,6 +56,7 @@ export function IntegrationsPage() {
         disponível em WhatsApp. A conexão com números externos é o próximo passo.
       </div>
       <div className="agent-grid">
+        <BrainCard />
         {connectors.map(({ title, icon: Icon, description, available }) => (
           <div className="card agent-card" key={title}>
             <span className="agent-icon">

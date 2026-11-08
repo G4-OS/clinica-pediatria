@@ -27,6 +27,13 @@ export function OperationalSettings({ unitId, tab }: { unitId: string; tab: stri
     }));
     setDirty(true);
   }
+  function editGroup(group: string, key: string, value: unknown) {
+    setData((d: any) => ({
+      ...d,
+      value: { ...d.value, [group]: { ...(d.value[group] || {}), [key]: value } },
+    }));
+    setDirty(true);
+  }
   async function save() {
     setBusy(true);
     try {
@@ -59,6 +66,60 @@ export function OperationalSettings({ unitId, tab }: { unitId: string; tab: stri
           </div>
           {tab === 'automations' ? (
             <div className="card">
+              <div className="toolbar">
+                <h3>Inatividade da família nas conversas com a IA</h3>
+              </div>
+              <p className="muted small">
+                Executado pelo brain-desk: sem resposta da família depois do lembrete, a conversa é
+                encerrada como resolvida (se a IA já tinha concluído) ou abandonada. A equipe não é
+                afetada: conversas assumidas por alguém ficam fora desta regra.
+              </p>
+              <div className="setting-row">
+                <label className="sandbox-consent">
+                  <input
+                    type="checkbox"
+                    checked={!!data.value.ai_inactivity?.enabled}
+                    onChange={(e) => editGroup('ai_inactivity', 'enabled', e.target.checked)}
+                  />
+                  Ligar a regra de inatividade
+                </label>
+                <label className="field">
+                  Lembrete após (min)
+                  <input
+                    className="input"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    value={data.value.ai_inactivity?.reminder_minutes ?? 10}
+                    onChange={(e) =>
+                      editGroup('ai_inactivity', 'reminder_minutes', Number(e.target.value))
+                    }
+                  />
+                </label>
+                <label className="field">
+                  Encerrar após (min)
+                  <input
+                    className="input"
+                    type="number"
+                    min="2"
+                    max="10080"
+                    value={data.value.ai_inactivity?.close_minutes ?? 30}
+                    onChange={(e) =>
+                      editGroup('ai_inactivity', 'close_minutes', Number(e.target.value))
+                    }
+                  />
+                </label>
+              </div>
+              <label className="field">
+                Texto do lembrete enviado à família (vazio = só avisa a equipe)
+                <textarea
+                  className="input"
+                  rows={2}
+                  maxLength={1000}
+                  value={data.value.ai_inactivity?.reminder_text ?? ''}
+                  onChange={(e) => editGroup('ai_inactivity', 'reminder_text', e.target.value)}
+                />
+              </label>
               <div className="toolbar">
                 <h3>Automações e fila de contato</h3>
                 <Button

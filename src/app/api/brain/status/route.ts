@@ -1,0 +1,11 @@
+import { permit } from '@/lib/security';
+import { managers } from '@/server/repository';
+import { brainStatus } from '@/server/brain/sync';
+import { route } from '@/server/route';
+export const runtime = 'nodejs';
+
+// Situação da ligação com o brain-desk (motor de IA separado), para a tela de Integrações.
+export const GET = route(async (_req, ctx) => {
+  permit(ctx, managers);
+  return brainStatus();
+});

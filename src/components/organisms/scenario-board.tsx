@@ -269,6 +269,7 @@ const empty = {
   expected_destination: '',
   tags: '',
   agent_specialties: '',
+  triggers: '',
 };
 function ScenarioEditor({
   id,
@@ -299,6 +300,7 @@ function ScenarioEditor({
       expected_destination: s.expected_destination || '',
       tags: s.tags.join(', '),
       agent_specialties: s.agent_specialties.join(', '),
+      triggers: (s.triggers || []).join('\n'),
     });
   const load = useCallback(
     async (reset = false) => {
@@ -337,6 +339,10 @@ function ScenarioEditor({
       (form.expected_action && form.expected_action !== 'HANDOFF' ? 'AI' : null),
     tags: list(form.tags),
     agent_specialties: list(form.agent_specialties),
+    triggers: form.triggers
+      .split('\n')
+      .map((x) => x.trim())
+      .filter(Boolean),
   });
   const dirty =
     !detail ||
@@ -352,6 +358,7 @@ function ScenarioEditor({
         expected_destination: detail.expected_destination,
         tags: detail.tags,
         agent_specialties: detail.agent_specialties,
+        triggers: detail.triggers || [],
       });
   async function run(kind: string, fn: () => Promise<void>) {
     setBusy(kind);
@@ -540,6 +547,20 @@ function ScenarioEditor({
             />
           </label>
         </div>
+        <label className="field">
+          Gatilhos: frases como a família escreve (uma por linha)
+          <textarea
+            className="input"
+            rows={3}
+            value={form.triggers}
+            onChange={(e) => set('triggers', e.target.value)}
+            placeholder={'quero trocar de terapeuta\nnão gostei da profissional\nmudar de fono'}
+          />
+          <small>
+            Se uma destas frases aparecer na conversa, o cenário entra automaticamente nas
+            instruções da IA, sem depender de ela procurar.
+          </small>
+        </label>
         <fieldset className="scenario-test-fields">
           <legend>Teste do cenário</legend>
           <label className="field">

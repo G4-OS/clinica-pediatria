@@ -21,6 +21,7 @@ import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import * as s from '@/lib/schemas';
+import { pushAgentToBrain } from './brain/sync';
 import {
   audit,
   scopeRow,
@@ -214,7 +215,9 @@ export async function create(ctx: Context, resource: string, input: unknown) {
       return row;
     });
   }
-  return transaction((c) => createWithClient(c, ctx, resource, input));
+  const row = await transaction((c) => createWithClient(c, ctx, resource, input));
+  if (resource === 'agents') await pushAgentToBrain(row);
+  return row;
 }
 
 /**
@@ -283,7 +286,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
     .strict()
     .parse(input);
   const data = envelope.data as Record<string, unknown>;
-  return transaction(async (c) => {
+  const updated = await transaction(async (c) => {
     const current = await scopeRow(c, ctx, tableMap[resource], id, true);
     version(current, envelope.version);
     if (
@@ -339,6 +342,9 @@ export async function update(ctx: Context, resource: string, id: string, input: 
     });
     return row;
   });
+  // Agente editado na tela vai na hora para o brain-desk (quando o motor é o brain).
+  if (resource === 'agents') await pushAgentToBrain(updated);
+  return updated;
 }
 export async function detail(ctx: Context, resource: string, id: string) {
   s.uuid.parse(id);

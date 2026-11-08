@@ -71,6 +71,48 @@ export async function applyEvent(ev: BrainEvent) {
     );
     return;
   }
+  // Ciclo de vida que o brain conduz sozinho: IA resolveu, família sumiu (lembrete), encerramento.
+  if (ev.event === 'conversa.resolvida') {
+    await query(
+      "UPDATE conversations SET stage='RESOLVED',summary=COALESCE(NULLIF($3,''),summary),version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND deleted_at IS NULL",
+      [ctx.tenant_id, conversationId, String(ev.data.resumo || '')],
+    );
+    return;
+  }
+  if (ev.event === 'conversa.inativa') {
+    if (ev.data.texto)
+      await query(
+        "INSERT INTO messages(tenant_id,conversation_id,direction,content,agent_name) SELECT $1,$2,'OUTBOUND',$3,'Lembrete automático' WHERE EXISTS(SELECT 1 FROM conversations WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND deleted_at IS NULL)",
+        [ctx.tenant_id, conversationId, String(ev.data.texto)],
+      );
+    return;
+  }
+  if (ev.event === 'conversa.encerrada') {
+    if (ev.data.origem !== 'brain') return; // a equipe encerrou pela Integrar: já está DONE aqui
+    const outcome = String(ev.data.desfecho || 'OTHER');
+    const label =
+      outcome === 'RESOLVED'
+        ? 'Atendimento concluído pela IA: a família não respondeu mais após a resolução.'
+        : outcome === 'ABANDONED'
+          ? 'Atendimento encerrado por inatividade: a família não respondeu.'
+          : 'Atendimento encerrado pelo brain-desk.';
+    await transaction(async (c) => {
+      const { rowCount } = await c.query(
+        "UPDATE conversations SET status='DONE',stage='COMPLETED',outcome=$3,close_reason=$4,ai_mode='HUMAN',automation_epoch=automation_epoch+1,version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND deleted_at IS NULL",
+        [ctx.tenant_id, conversationId, outcome, String(ev.data.motivo || '').slice(0, 200)],
+      );
+      if (!rowCount) return;
+      await c.query(
+        "INSERT INTO messages(tenant_id,conversation_id,direction,content) VALUES($1,$2,'SYSTEM',$3)",
+        [ctx.tenant_id, conversationId, label],
+      );
+      await c.query(
+        "UPDATE agent_runs SET status='CANCELLED',finished_at=now(),error_message='Conversa encerrada.' WHERE tenant_id=$1 AND conversation_id=$2 AND status IN('QUEUED','RUNNING')",
+        [ctx.tenant_id, conversationId],
+      );
+    });
+    return;
+  }
   if (ev.event !== 'execucao.concluida') return;
   const d = ev.data;
   const decisionIn = d.decisao || {};
