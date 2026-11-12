@@ -25,7 +25,8 @@ export function ConversationBoard({
     [transfer, setTransfer] = useState(false);
   const add = useNotices((s) => s.add);
   const [filters, setFilters] = useState({ q: '', priority: '', channel: '', stage: '' }),
-    [filtered, setFiltered] = useState<Entity[] | null>(null);
+    [filtered, setFiltered] = useState<Entity[] | null>(null),
+    [tick, setTick] = useState(0);
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
@@ -43,7 +44,7 @@ export function ConversationBoard({
       active = false;
       clearTimeout(timer);
     };
-  }, [filters, unitId, rows]);
+  }, [filters, unitId, rows, tick]);
   async function load(id: string) {
     try {
       setConversation(await api<Entity>('conversations/' + id));
@@ -53,13 +54,45 @@ export function ConversationBoard({
     }
   }
   useEffect(() => {
-    if (selected) void load(selected);
+    if (!selected) return;
+    // Conversas do WhatsApp chegam a qualquer momento: atualiza a conversa aberta, uma consulta por vez.
+    let active = true,
+      t: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      await load(selected);
+      if (active) t = setTimeout(tick, 4000);
+    };
+    void tick();
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
   }, [selected]);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 8000);
+    return () => clearInterval(t);
+  }, []);
+  const whatsapp = conversation?.channel === 'WHATSAPP';
+  async function toggleAi(ativa: boolean) {
+    if (!conversation) return;
+    setBusy(true);
+    try {
+      await post('whatsapp/conversations/' + conversation.id + '/ia', { ativa });
+      await load(conversation.id);
+      onSaved();
+      add(ativa ? 'Conversa devolvida para a IA.' : 'IA pausada. A equipe responde por aqui.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <>
       <div className="note">
-        Organize as conversas e os encaminhamentos da equipe. Para testar mensagens, imagens, PDFs e
-        agentes de IA, use a aba Sandbox. O envio a números externos depende da conexão do WhatsApp.
+        Organize as conversas e os encaminhamentos da equipe. Com o WhatsApp conectado em
+        Integrações, as mensagens dos clientes chegam aqui, a IA responde e a equipe pode assumir a
+        qualquer momento.
       </div>
       <div className="operational-filters">
         <label className="field">
@@ -115,7 +148,14 @@ export function ConversationBoard({
             >
               <div className="actions between">
                 <strong>{c.guardian}</strong>
-                <Badge value={c.priority} />
+                {c.channel === 'WHATSAPP' ? (
+                  <Badge
+                    value={c.ai_mode === 'AI' ? 'APPROVED' : 'PENDING'}
+                    label={c.ai_mode === 'AI' ? 'WhatsApp · IA' : 'WhatsApp · equipe'}
+                  />
+                ) : (
+                  <Badge value={c.priority} />
+                )}
               </div>
               <p>{c.summary || 'Atendimento local'}</p>
               <small>
@@ -132,10 +172,21 @@ export function ConversationBoard({
                 <div>
                   <h2>{conversation.guardian}</h2>
                   <small>
-                    {conversation.assigned_to || 'Sem responsável'} · canal {conversation.channel}
+                    {whatsapp
+                      ? `WhatsApp ${conversation.contact_phone ? '+' + conversation.contact_phone : ''} · ${conversation.ai_mode === 'AI' ? 'a IA está respondendo' : 'com a equipe'}`
+                      : `${conversation.assigned_to || 'Sem responsável'} · canal ${conversation.channel}`}
                   </small>
                 </div>
                 <div className="actions wrap">
+                  {whatsapp && conversation.status !== 'DONE' && (
+                    <Button
+                      variant={conversation.ai_mode === 'AI' ? 'primary' : 'secondary'}
+                      disabled={busy}
+                      onClick={() => toggleAi(conversation.ai_mode !== 'AI')}
+                    >
+                      {conversation.ai_mode === 'AI' ? 'Assumir (pausar IA)' : 'Devolver para a IA'}
+                    </Button>
+                  )}
                   <a
                     className="button secondary"
                     href={'/buscar-horarios?conversation=' + conversation.id}
@@ -155,7 +206,22 @@ export function ConversationBoard({
                         ? 'Família'
                         : m.direction === 'SYSTEM'
                           ? 'Sistema'
-                          : m.author || 'Equipe'}
+                          : m.agent_name
+                            ? 'IA · ' + m.agent_name
+                            : m.author || 'Equipe'}
+                      {whatsapp && m.direction === 'OUTBOUND' && (
+                        <span
+                          className={m.delivery_status === 'failed' ? 'error-text' : 'muted'}
+                          title={m.delivery_error || ''}
+                        >
+                          {' · '}
+                          {m.delivery_status === 'sent'
+                            ? 'enviada ✓'
+                            : m.delivery_status === 'failed'
+                              ? 'não enviada'
+                              : 'enviando…'}
+                        </span>
+                      )}
                     </small>
                     <p>{m.content}</p>
                     <time>
@@ -179,7 +245,11 @@ export function ConversationBoard({
                     });
                     setMessage('');
                     await load(conversation.id);
-                    add('Mensagem registrada no canal local.');
+                    add(
+                      whatsapp
+                        ? 'Mensagem enviada pelo WhatsApp. A IA ficou pausada nesta conversa.'
+                        : 'Mensagem registrada no canal local.',
+                    );
                   } catch (e) {
                     setError((e as Error).message);
                   } finally {
@@ -193,12 +263,16 @@ export function ConversationBoard({
                 <input
                   id="local-message"
                   className="input"
-                  placeholder="Escreva uma mensagem para o histórico local"
+                  placeholder={
+                    whatsapp
+                      ? 'Responder pelo WhatsApp (pausa a IA nesta conversa)'
+                      : 'Escreva uma mensagem para o histórico local'
+                  }
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                 />
                 <Button type="submit" disabled={busy}>
-                  Registrar
+                  {whatsapp ? 'Enviar' : 'Registrar'}
                 </Button>
               </form>
             </>

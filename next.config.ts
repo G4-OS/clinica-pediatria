@@ -6,6 +6,8 @@ const policy = (signature = false) =>
   (signature ? "'self'" : "'none'");
 const config: NextConfig = {
   poweredByHeader: false,
+  // O build confere só o código da aplicação (testes e scripts têm a própria checagem).
+  typescript: { tsconfigPath: 'tsconfig.build.json' },
   // Os testes de navegador sobem um segundo servidor (porta 3006) com build separado.
   distDir: process.env.NEXT_DIST_DIR || '.next',
   serverExternalPackages: ['pg'],

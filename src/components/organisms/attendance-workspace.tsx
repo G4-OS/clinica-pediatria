@@ -4,6 +4,9 @@ import { TeamQueue } from './team-queue';
 import { ConversationProposals } from './conversation-proposals';
 import { ConversationBoard } from './conversation-board';
 import { SandboxBoard } from './sandbox-board';
+import { WhatsappBoard } from './whatsapp-board';
+import { useWorkspaceContext } from '../templates/workspace-context';
+import { canManageClinic } from '@/lib/navigation';
 import { Button } from '../atoms/button';
 import type { Entity } from '@/lib/types';
 export function AttendanceWorkspace({
@@ -22,6 +25,8 @@ export function AttendanceWorkspace({
   createDisabled?: boolean;
 }) {
   const [tab, setTab] = useState('conversations');
+  const { role } = useWorkspaceContext();
+  const gestor = canManageClinic(role);
   useEffect(() => {
     const read = () =>
       setTab(
@@ -31,7 +36,9 @@ export function AttendanceWorkspace({
             ? 'queues'
             : window.location.hash === '#propostas'
               ? 'proposals'
-              : 'conversations',
+              : window.location.hash === '#conectar'
+                ? 'connect'
+                : 'conversations',
       );
     read();
     window.addEventListener('hashchange', read);
@@ -84,6 +91,19 @@ export function AttendanceWorkspace({
         >
           Sandbox
         </button>
+        {gestor && (
+          <button
+            role="tab"
+            aria-selected={tab === 'connect'}
+            className={tab === 'connect' ? 'active' : ''}
+            onClick={() => {
+              setTab('connect');
+              history.replaceState(null, '', location.pathname + '#conectar');
+            }}
+          >
+            Conectar número
+          </button>
+        )}
       </div>
       {tab === 'conversations' ? (
         <>
@@ -98,6 +118,8 @@ export function AttendanceWorkspace({
         <TeamQueue unitId={unitId} />
       ) : tab === 'proposals' ? (
         <ConversationProposals unitId={unitId} />
+      ) : tab === 'connect' && gestor ? (
+        <WhatsappBoard />
       ) : (
         <SandboxBoard unitId={unitId} clinical={clinical} />
       )}

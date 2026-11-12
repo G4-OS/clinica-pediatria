@@ -220,6 +220,17 @@ export function RulesSettings() {
       </section>
 
       <section className="card">
+        <h3>WhatsApp</h3>
+        <div className="form-grid">
+          <NumberField
+            label="Encerrar a conversa com a IA após quantos minutos sem mensagem (0 = não encerrar)"
+            value={rules.whatsapp_close_minutes}
+            onChange={(v) => set('whatsapp_close_minutes', v)}
+          />
+        </div>
+      </section>
+
+      <section className="card">
         <h3>Repasse PJ</h3>
         <div className="form-grid">
           <NumberField

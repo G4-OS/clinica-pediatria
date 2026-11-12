@@ -15,6 +15,7 @@ import { assertSpecialties } from '@/server/specialties';
 import { searchScenarios, scenarioForModel } from '@/server/scenarios';
 import type { Context } from '@/lib/security';
 import { queueCodes, decisionJsonSchema, type ToolSpec } from './contracts';
+import { executeReceptionTool, receptionToolNames } from './reception-tools';
 const noArgs = { type: 'object', properties: {}, required: [], additionalProperties: false };
 export const toolSpecs: ToolSpec[] = [
   {
@@ -154,8 +155,12 @@ export type ToolScope = {
   agentSpecialty?: string;
   scenariosEnabled?: boolean;
   scenariosUsed?: { id: string; version: number; title: string }[];
+  /** Conversa e canal: as ferramentas de recepção só existem no WhatsApp real. */
+  conversationId?: string;
+  channel?: string;
 };
 export async function executeTool(scope: ToolScope, name: string, input: unknown) {
+  if (receptionToolNames.has(name)) return executeReceptionTool(scope, name, input);
   if (!toolSpecs.some((t) => t.name === name) || name === 'finalizar_atendimento')
     throw new ApiError(422, 'Ferramenta não permitida.');
   if (name === 'listar_filas') {

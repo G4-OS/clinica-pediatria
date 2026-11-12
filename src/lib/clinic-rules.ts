@@ -56,6 +56,8 @@ export const clinicRulesSchema = z
     arrival_window_minutes: z.number().int().min(15).max(240),
     /** Painel: conversa aguardando há mais de N minutos conta como atrasada. */
     inbox_overdue_minutes: z.number().int().min(10).max(1440),
+    /** WhatsApp: conversa com a IA encerra sozinha após N minutos sem mensagem do cliente. 0 = não encerra. */
+    whatsapp_close_minutes: z.number().int().min(0).max(1440),
     /** Fuso padrão da clínica; cada unidade pode ter o seu (units.timezone). */
     timezone: z.enum(timezoneIds),
   })
@@ -94,6 +96,7 @@ export const defaultRules: ClinicRules = {
   upload_max_mb: 2,
   arrival_window_minutes: 75,
   inbox_overdue_minutes: 60,
+  whatsapp_close_minutes: 5,
   timezone: DEFAULT_TIMEZONE,
 };
 

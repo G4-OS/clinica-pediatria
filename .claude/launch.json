@@ -4,9 +4,64 @@
     {
       "name": "integrar",
       "runtimeExecutable": "npm.cmd",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 3005,
       "url": "http://localhost:3005"
+    },
+    {
+      "name": "integrar-prod",
+      "runtimeExecutable": "npm.cmd",
+      "runtimeArgs": [
+        "run",
+        "start"
+      ],
+      "port": 3005,
+      "url": "http://localhost:3005"
+    },
+    {
+      "name": "painel",
+      "runtimeExecutable": "npm.cmd",
+      "runtimeArgs": [
+        "--prefix",
+        "../../brain-painel",
+        "run",
+        "dev"
+      ],
+      "port": 3100,
+      "url": "http://localhost:3100"
+    },
+    {
+      "name": "painel-4101",
+      "runtimeExecutable": "npm.cmd",
+      "runtimeArgs": [
+        "--prefix",
+        "../../brain-painel",
+        "run",
+        "dev"
+      ],
+      "port": 3100,
+      "url": "http://localhost:3100",
+      "env": {
+        "BRAIN_URL": "http://127.0.0.1:4101"
+      }
+    },
+    {
+      "name": "painel-4101-prod",
+      "runtimeExecutable": "npm.cmd",
+      "runtimeArgs": [
+        "--prefix",
+        "../../brain-painel",
+        "run",
+        "start"
+      ],
+      "port": 3100,
+      "url": "http://localhost:3100",
+      "env": {
+        "BRAIN_URL": "http://127.0.0.1:4101"
+      }
     }
   ]
 }
