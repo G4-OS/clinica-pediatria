@@ -194,6 +194,11 @@ export function EntityEditor({
           hoursLabel(rules.business_hours[1]) +
           ' na segunda).',
       },
+      {
+        name: 'metadata.whatsapp',
+        label: 'WhatsApp do profissional',
+        hint: 'Com DDI e DDD, ex.: +55 11 91234-5678. A IA avisa por aqui quando agenda, remarca ou cancela.',
+      },
       { name: 'metadata.assistant_names', label: 'Assistentes terapêuticas da sala', type: 'tags' },
     ];
     defaults = {

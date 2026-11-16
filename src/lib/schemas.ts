@@ -135,6 +135,15 @@ export const professionalSchema = z
           )
           .default([]),
         user_id: z.uuid().optional(),
+        // WhatsApp do profissional: a IA avisa por aqui quando agenda, remarca ou cancela.
+        whatsapp: z
+          .string()
+          .trim()
+          .regex(
+            /^(\+?[\d\s()-]{10,22})?$/,
+            'WhatsApp inválido. Use DDI e DDD, ex.: +55 11 91234-5678.',
+          )
+          .optional(),
         transferred_to: z.uuid().optional(),
         notes: z.string().max(2000).optional(),
       })

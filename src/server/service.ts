@@ -1057,6 +1057,17 @@ export async function command(
         "INSERT INTO messages(tenant_id,conversation_id,direction,content,created_by) VALUES($1,$2,'OUTBOUND',$3,$4) RETURNING *",
         [ctx.tenantId, id, d.content, ctx.userId],
       );
+      // WhatsApp: a equipe respondeu, então a IA para nesta conversa (a mensagem sai pelo número).
+      if (conv.channel === 'WHATSAPP' && conv.ai_mode === 'AI') {
+        await c.query(
+          "UPDATE agent_runs SET status='CANCELLED',finished_at=now(),error_message='Equipe assumiu pelo atendimento.' WHERE tenant_id=$1 AND conversation_id=$2 AND status IN('QUEUED','RUNNING')",
+          [ctx.tenantId, id],
+        );
+        await c.query(
+          "UPDATE conversations SET ai_mode='HUMAN',status='HUMAN',automation_epoch=automation_epoch+1,version=version+1 WHERE tenant_id=$1 AND id=$2",
+          [ctx.tenantId, id],
+        );
+      }
       await audit(c, ctx, 'message.local_created', 'conversations', id, conv.unit_id);
       return msg;
     });

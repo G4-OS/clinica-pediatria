@@ -11,6 +11,7 @@ import { Badge } from '@/components/atoms/badge';
 import { PageFrame } from '@/components/organisms/page-frame';
 import { EmailBoard } from '@/components/organisms/email-board';
 import { BrainCard } from '@/components/organisms/brain-card';
+import { WhatsappBoard } from '@/components/organisms/whatsapp-board';
 import { useWorkspaceContext } from '@/components/templates/workspace-context';
 import { canManageClinic } from '@/lib/navigation';
 
@@ -21,7 +22,8 @@ const connectors: { title: string; icon: LucideIcon; description: string; availa
       title: 'WhatsApp Business',
       icon: MessageCircle,
       description:
-        'Por enquanto, as conversas acontecem no Sandbox, com simulação. O número oficial entra quando o provedor for contratado.',
+        'Teste real com número conectado pelo QR code (API não oficial). O número oficial entra quando o provedor for contratado.',
+      available: true,
     },
     {
       title: 'Inteligência artificial',
@@ -52,8 +54,8 @@ export function IntegrationsPage() {
   return (
     <PageFrame section="integracoes">
       <div className="note">
-        O financeiro é manual e não depende de plataformas de pagamento. O Sandbox de IA está
-        disponível em WhatsApp. A conexão com números externos é o próximo passo.
+        O financeiro é manual e não depende de plataformas de pagamento. O WhatsApp pode ser
+        conectado abaixo para um teste real; o Sandbox de IA continua disponível em WhatsApp.
       </div>
       <div className="agent-grid">
         <BrainCard />
@@ -66,11 +68,12 @@ export function IntegrationsPage() {
             <p>{description}</p>
             <Badge
               value={available ? 'APPROVED' : 'PENDING'}
-              label={available ? 'Sandbox disponível' : 'Conector não configurado'}
+              label={available ? 'Disponível' : 'Conector não configurado'}
             />
           </div>
         ))}
       </div>
+      {canManageClinic(role) && <WhatsappBoard />}
       {canManageClinic(role) && <EmailBoard />}
     </PageFrame>
   );

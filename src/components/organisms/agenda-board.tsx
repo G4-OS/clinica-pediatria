@@ -1,15 +1,19 @@
 'use client';
-import { weekdayOf, zonedInstant } from '@/lib/timezone';
+import { z } from 'zod';
+import { fromLocalInput, weekdayOf, zonedInstant } from '@/lib/timezone';
 import { viewTimezone } from '@/lib/view-timezone';
 import { useEffect, useState } from 'react';
 import { addDays, startOfWeek, startOfMonth, addMonths, format } from 'date-fns';
-import { api, fetchAll } from '@/lib/client';
+import { api, fetchAll, post } from '@/lib/client';
 import { labels, specialtyOptions, specialtyCode } from '@/lib/schemas';
 import { dateLabel, timeLabel, type Entity } from '@/lib/types';
 import { Button } from '../atoms/button';
 import { Badge } from '../atoms/badge';
 import { clock, dayRows, dayTimes, fitsDay, inBreak } from '@/lib/clinic-rules';
 import { useClinicRules } from '@/hooks/use-clinic-rules';
+import { useNotices } from '@/stores/workspace';
+import { Dialog } from '../molecules/dialog';
+import { SchemaForm } from './schema-form';
 export function AgendaBoard({
   unitId,
   mode,
@@ -35,7 +39,46 @@ export function AgendaBoard({
     [specialty, setSpecialty] = useState(''),
     [status, setStatus] = useState(''),
     [error, setError] = useState(''),
-    [loading, setLoading] = useState(false);
+    [loading, setLoading] = useState(false),
+    // Bloqueios e eventos da agenda (ausência do profissional: reunião, folga, feriado…).
+    [blocks, setBlocks] = useState<Entity[]>([]),
+    [blockForm, setBlockForm] = useState<Record<string, string> | null>(null),
+    [openBlock, setOpenBlock] = useState<Entity | null>(null),
+    [blockRev, setBlockRev] = useState(0);
+  const add = useNotices((s) => s.add);
+  useEffect(() => {
+    api<{ absences: Entity[] }>('waitlist?unit=' + unitId)
+      .then((r) => setBlocks((r.absences || []).filter((b) => b.status !== 'CANCELLED')))
+      .catch(() => setBlocks([]));
+  }, [unitId, refreshKey, blockRev]);
+  /** Bloqueio do profissional que cobre o intervalo. */
+  const blockAt = (professionalId: string, from: Date, to: Date) =>
+    blocks.find(
+      (b) =>
+        b.professional_id === professionalId &&
+        new Date(b.starts_at) < to &&
+        new Date(b.ends_at) > from,
+    );
+  const dayBlocks = (professionalId: string | null, ds: string) => {
+    const from = zonedInstant(ds, '00:00', viewTimezone()),
+      to = new Date(from.getTime() + 86400000);
+    return blocks.filter(
+      (b) =>
+        (!professionalId || b.professional_id === professionalId) &&
+        new Date(b.starts_at) < to &&
+        new Date(b.ends_at) > from,
+    );
+  };
+  const blockChip = (b: Entity) => (
+    <button key={b.id} className="panorama-event status-cancelled" onClick={() => setOpenBlock(b)}>
+      <strong>
+        Bloqueado · {timeLabel(b.starts_at)}–{timeLabel(b.ends_at)}
+      </strong>
+      <small>
+        {b.professional_name} · {b.reason}
+      </small>
+    </button>
+  );
   const anchor = new Date(date + 'T12:00:00'),
     start =
       mode === 'day'
@@ -102,6 +145,7 @@ export function AgendaBoard({
     // Expediente da unidade e horário do profissional, conforme Configurações → Horários e regras.
     return (
       at > new Date() &&
+      !blockAt(p.id, at, new Date(at.getTime() + rules.slot_minutes * 60000)) &&
       (!p.metadata?.work_days?.length || p.metadata.work_days.map(Number).includes(day)) &&
       fitsDay(rules, day, min, rules.slot_minutes, false, p.metadata?.work_hours)
     );
@@ -189,7 +233,22 @@ export function AgendaBoard({
             Hoje
           </Button>
         </div>
-        <small>{events.length} atendimentos no período</small>
+        <div className="actions wrap">
+          <small>{events.length} atendimentos no período</small>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              setBlockForm({
+                professional_id: professional || '',
+                start: date + 'T08:00',
+                end: date + 'T18:00',
+                reason: '',
+              })
+            }
+          >
+            Bloquear agenda / evento
+          </Button>
+        </div>
       </div>
       <div className="operational-filters">
         <label className="field">
@@ -269,6 +328,7 @@ export function AgendaBoard({
                     <strong>{day.getDate()}</strong>
                     <small>{items.length} sessões</small>
                   </div>
+                  {dayBlocks(professional || null, format(day, 'yyyy-MM-dd')).map(blockChip)}
                   {items.map(event)}
                 </div>
               );
@@ -312,8 +372,9 @@ export function AgendaBoard({
                       );
                     return (
                       <td key={ds}>
+                        {dayBlocks(p.id, ds).map(blockChip)}
                         {items.map(event)}
-                        {!items.length && (
+                        {!items.length && !dayBlocks(p.id, ds).length && (
                           <button
                             className="panorama-free"
                             disabled={!firstTime(p, ds) || !bookable(p, ds, firstTime(p, ds)!)}
@@ -378,6 +439,31 @@ export function AgendaBoard({
                           {!items.length &&
                             (inBreak(rules, weekdayOf(date), min) ? (
                               <small>Intervalo</small>
+                            ) : blockAt(
+                                p.id,
+                                zonedInstant(date, time, viewTimezone()),
+                                new Date(
+                                  zonedInstant(date, time, viewTimezone()).getTime() +
+                                    rules.slot_minutes * 60000,
+                                ),
+                              ) ? (
+                              <button
+                                className="panorama-free"
+                                onClick={() =>
+                                  setOpenBlock(
+                                    blockAt(
+                                      p.id,
+                                      zonedInstant(date, time, viewTimezone()),
+                                      new Date(
+                                        zonedInstant(date, time, viewTimezone()).getTime() +
+                                          rules.slot_minutes * 60000,
+                                      ),
+                                    )!,
+                                  )
+                                }
+                              >
+                                Bloqueado
+                              </button>
                             ) : occupied ? (
                               <small>Em sessão</small>
                             ) : (
@@ -423,6 +509,91 @@ export function AgendaBoard({
           Falta / cancelado
         </span>
       </div>
+      {blockForm && (
+        <Dialog title="Bloquear agenda ou cadastrar evento" onClose={() => setBlockForm(null)}>
+          <p className="note">
+            Use para folga, reunião, curso, feriado ou qualquer período em que o profissional não
+            atende. Ninguém consegue agendar nesse intervalo, nem a IA. As sessões que já estavam
+            marcadas nele são canceladas e viram crédito de reposição.
+          </p>
+          <SchemaForm
+            schema={z
+              .object({
+                professional_id: z.string(),
+                start: z.string().min(16),
+                end: z.string().min(16),
+                reason: z.string().min(10, 'Descreva em pelo menos 10 caracteres.'),
+              })
+              .transform(({ start, end, ...v }) => ({
+                ...v,
+                starts_at: fromLocalInput(start, viewTimezone()).toISOString(),
+                ends_at: fromLocalInput(end, viewTimezone()).toISOString(),
+              }))}
+            fields={[
+              {
+                name: 'professional_id',
+                label: 'Profissional',
+                type: 'select',
+                options: [
+                  { value: '', label: 'Todos os profissionais da unidade' },
+                  ...professionals.map((x) => ({ value: x.id, label: x.name })),
+                ],
+              },
+              { name: 'start', label: 'Início (horário da unidade)', type: 'datetime-local' },
+              { name: 'end', label: 'Fim (horário da unidade)', type: 'datetime-local' },
+              { name: 'reason', label: 'Motivo ou nome do evento', type: 'textarea' },
+            ]}
+            defaults={blockForm}
+            label="Bloquear"
+            onSubmit={async ({ professional_id, ...d }) => {
+              // "Todos": um bloqueio por profissional (ex.: feriado, reunião geral).
+              const ids = professional_id ? [professional_id] : professionals.map((x) => x.id);
+              for (const id of ids)
+                await post('operations', {
+                  operation: 'PROF_ABSENCE',
+                  unit_id: unitId,
+                  professional_id: id,
+                  ...d,
+                });
+              setBlockForm(null);
+              setBlockRev((n) => n + 1);
+              add(
+                ids.length > 1
+                  ? 'Agenda bloqueada para ' + ids.length + ' profissionais.'
+                  : 'Agenda bloqueada.',
+              );
+            }}
+          />
+        </Dialog>
+      )}
+      {openBlock && (
+        <Dialog
+          title={'Bloqueio · ' + openBlock.professional_name}
+          onClose={() => setOpenBlock(null)}
+        >
+          <p>
+            <strong>
+              {dateLabel(openBlock.starts_at)} {timeLabel(openBlock.starts_at)} até{' '}
+              {dateLabel(openBlock.ends_at)} {timeLabel(openBlock.ends_at)}
+            </strong>
+          </p>
+          <p className="muted">{openBlock.reason}</p>
+          <SchemaForm
+            schema={z.object({
+              reason: z.string().min(10, 'Descreva em pelo menos 10 caracteres.'),
+            })}
+            fields={[{ name: 'reason', label: 'Motivo para remover o bloqueio', type: 'textarea' }]}
+            defaults={{ reason: '' }}
+            label="Remover bloqueio"
+            onSubmit={async (d) => {
+              await post('actions/absence-cancel', { id: openBlock.id, reason: d.reason });
+              setOpenBlock(null);
+              setBlockRev((n) => n + 1);
+              add('Bloqueio removido. O horário voltou a ficar livre.');
+            }}
+          />
+        </Dialog>
+      )}
     </>
   );
 }

@@ -101,7 +101,11 @@ export function createProvider(provider: string, model: string, key: string): Pr
               : 'required',
             parallel_tool_calls: false,
             max_output_tokens: 6000,
-            ...(model.startsWith('gpt-5') ? { reasoning: { effort: 'low' } } : {}),
+            // Conversa só de texto: raciocínio mínimo, para responder rápido no WhatsApp.
+            // Com laudo, imagem ou PDF na conversa, mantém o esforço que lê o documento com cuidado.
+            ...(model.startsWith('gpt-5')
+              ? { reasoning: { effort: process.env.AI_REASONING_EFFORT || (i.messages.some((m) => m.files?.length) ? 'low' : 'minimal') } }
+              : {}),
           },
           i.signal,
         );
