@@ -21,6 +21,7 @@ import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import * as s from '@/lib/schemas';
+import { brainTakeOver, brainTeamMessage } from './brain/bridge';
 import { pushAgentToBrain } from './brain/sync';
 import {
   audit,
@@ -1047,10 +1048,13 @@ export async function command(
       .object({ content: z.string().trim().min(1).max(10000) })
       .strict()
       .parse(input);
-    return transaction(async (c) => {
+    let whatsapp = false,
+      paused = false;
+    const created = await transaction(async (c) => {
       const conv = await scopeRow(c, ctx, 'conversations', id);
       if (conv.deleted_at || conv.status === 'DONE')
         throw new ApiError(422, 'Reabra o atendimento antes de responder.');
+      whatsapp = conv.channel === 'WHATSAPP';
       const {
         rows: [msg],
       } = await c.query(
@@ -1059,6 +1063,7 @@ export async function command(
       );
       // WhatsApp: a equipe respondeu, então a IA para nesta conversa (a mensagem sai pelo número).
       if (conv.channel === 'WHATSAPP' && conv.ai_mode === 'AI') {
+        paused = true;
         await c.query(
           "UPDATE agent_runs SET status='CANCELLED',finished_at=now(),error_message='Equipe assumiu pelo atendimento.' WHERE tenant_id=$1 AND conversation_id=$2 AND status IN('QUEUED','RUNNING')",
           [ctx.tenantId, id],
@@ -1071,6 +1076,12 @@ export async function command(
       await audit(c, ctx, 'message.local_created', 'conversations', id, conv.unit_id);
       return msg;
     });
+    // O brain guarda o histórico e sabe que a equipe assumiu (não derruba a resposta se estiver fora).
+    if (whatsapp) {
+      if (paused) await brainTakeOver(id, 'Equipe');
+      await brainTeamMessage(id, d.content, 'Equipe');
+    }
+    return created;
   }
 
   throw new ApiError(404, 'Ação não encontrada.');

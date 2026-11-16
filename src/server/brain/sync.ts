@@ -2,7 +2,7 @@ import { query } from '@/lib/db';
 import { clinicRules, familyStyle } from '@/server/ai/clinic-prompt';
 import { tenantSpecialties } from '@/server/specialties';
 import { defaultSettings } from '@/server/operations-read';
-import { brainInactivity } from './bridge';
+import { brainInactivity, RECEPTION_AGENT } from './bridge';
 import { brain, brainConfig, brainOnline, brainQuiet } from './client';
 
 /** Um cenário da Integrar no formato do brain (referência externa = id daqui; o brain não duplica). */
@@ -37,9 +37,65 @@ export function agentToBrain(a: any) {
     usar_cenarios: a.use_scenarios,
   };
 }
+// Regras do atendimento real pelo WhatsApp. No motor local elas eram somadas ao prompt quando a
+// conversa vinha do WhatsApp; no brain viram as instruções de um agente próprio.
+const RECEPTION_RULES = `ATENDIMENTO REAL PELO WHATSAPP (estas regras PREVALECEM sobre as regras gerais da clínica quando houver conflito): esta conversa é com uma pessoa de verdade e você faz o papel da recepção. Você PODE e DEVE cadastrar o paciente, reservar horário na agenda, remarcar e cancelar, sem aprovação humana. Não use preparar_agendamento. Não transfira para a equipe por falta de cadastro, por agendamento ou por laudo: resolva. Transfira só se a pessoa pedir um humano, se for questão clínica, ou se as ferramentas não resolverem. Depois de agendar, remarcar ou cancelar, a conversa continua com você: não use HANDOFF nem diga que a equipe vai entrar em contato para confirmar esse horário. Ação feita por ferramenta não exige pessoa: use requires_human=false.
+Passos: (1) Quando a pessoa disser de quem fala ou enviar laudo/pedido com o nome, chame identificar_paciente. (2) Se não houver cadastro, peça numa única mensagem o que faltar entre: nome completo e data de nascimento do paciente, nome do responsável, e se é convênio (qual, e o número da carteirinha se tiver) ou particular. Nunca peça só a idade. O nome completo e o CPF do paciente estão no laudo: use-os e NUNCA peça o nome do paciente quando houver documento com o nome. Com os dados, chame cadastrar_paciente. Se identificar_paciente não vincular (não encontrou, ou a data de nascimento não confere) e a família confirmar os dados, chame cadastrar_paciente com eles; nunca monte plano nem busque horário sem paciente vinculado. (3) Com laudo, chame montar_plano_encaminhamento uma vez, com todos os itens do documento, mas NÃO transfira depois: continue com a IA, diga em UMA frase o que a clínica organiza e o que não oferece, e siga no mesmo turno para buscar_horarios da primeira consulta. Monte o plano no turno em que cadastrar ou identificar o paciente; se a família já está escolhendo horário, não monte plano: agende. (4) Siga as instruções acima sobre qual atendimento agendar primeiro; chame buscar_horarios e ofereça de 3 a 6 opções com dia da semana, data e hora. A busca já cobre 7 dias e avança sozinha mais 7 se não houver vaga: diga à família quando os horários forem da semana seguinte. As datas vêm sempre das ferramentas; não calcule datas de cabeça. (5) Quando a família escolher um horário que você ofereceu (veja suas mensagens anteriores: o profissional, a data e a hora estão lá), a única ação é agendar_consulta com esse profissional (o nome serve), data e hora, IMEDIATAMENTE, sem outras ferramentas antes. Depois confirme dia, hora e o nome do profissional. O profissional é avisado automaticamente. Só diga que está agendado depois de agendar_consulta devolver agendado=true. (6) Para mudar ou desmarcar, use listar_consultas e depois remarcar_consulta ou cancelar_consulta com o consulta_id; nunca agende outra no lugar.
+Você pode dizer o nome do profissional com quem agendou. Faça várias ferramentas no mesmo turno quando já tiver os dados (identificar, cadastrar, montar plano e buscar horários), para a família não esperar.
+AÇÕES SÓ PELAS FERRAMENTAS: você só pode oferecer, prometer ou confirmar ações que consegue executar com uma ferramenta da lista. Nunca ofereça nem confirme lembrete, ligação, e-mail, envio de documento, desconto, encaixe ou qualquer outra ação que não exista como ferramenta. Só diga que algo foi feito depois de a ferramenta devolver sucesso neste turno. Se a pessoa pedir algo que as ferramentas não fazem, diga que não consegue fazer isso por aqui e, se fizer sentido, transfira para a equipe.`;
+
+// As regras gerais da clínica (persona) valem para todos os agentes. Três delas mandam transferir ou
+// só propor horário; na recepção do WhatsApp a IA resolve sozinha, então a exceção fica escrita na
+// própria regra geral, para o modelo não ter duas ordens opostas.
+const receptionExceptions: [string, string][] = [
+  [
+    'Se ainda não souber a idade, pergunte idade e convênio numa única mensagem curta, sem buscar profissionais.',
+    'Se ainda não souber a idade, pergunte idade e convênio numa única mensagem curta, sem buscar profissionais (no agente Recepção pelo WhatsApp, siga o passo de cadastro dele em vez desta frase).',
+  ],
+  [
+    "Depois do plano, use next_action=HANDOFF, handoff_reason=OPERATIONAL_ACTION e destination='agenda'",
+    "Depois do plano, EXCETO no agente Recepção pelo WhatsApp (que NÃO transfere: continua e oferece horários no mesmo turno), use next_action=HANDOFF, handoff_reason=OPERATIONAL_ACTION e destination='agenda'",
+  ],
+  [
+    'Não cite nomes de profissionais antes do aceite da equipe.',
+    'Não cite nomes de profissionais antes do aceite da equipe (na Recepção pelo WhatsApp você pode dizer o nome do profissional dos horários que oferecer).',
+  ],
+  [
+    'preparar_agendamento apenas registra uma proposta;',
+    'Fora da Recepção pelo WhatsApp, preparar_agendamento apenas registra uma proposta;',
+  ],
+];
+export function personaWithReception(persona: string) {
+  for (const [a, b] of receptionExceptions) persona = persona.replace(a, b);
+  return persona;
+}
+
+/** O agente de recepção do WhatsApp: as instruções da triagem da clínica mais as regras de recepção. */
+export function receptionAgentToBrain(triage?: any) {
+  return {
+    codigo: RECEPTION_AGENT,
+    nome: 'Recepção pelo WhatsApp',
+    descricao: 'Recepção da clínica no WhatsApp real: cadastra, agenda, remarca e cancela.',
+    instrucoes: [triage?.instructions || 'Acolha a família, entenda o pedido e resolva com as ferramentas.', RECEPTION_RULES].join('\n\n'),
+    ...(triage?.knowledge ? { conhecimento: triage.knowledge } : {}),
+    ativo: true,
+    padrao: false,
+    // A recepção age por ferramenta: confiança baixa não deve mandar um agendamento para a fila humana.
+    limite_confianca: 30,
+    usar_cenarios: triage?.use_scenarios ?? true,
+    // Identificar, cadastrar, montar plano e buscar horários cabem no mesmo turno.
+    harness: { limites: { max_rodadas: 9 } },
+  };
+}
+
 /** Salvou um cenário na tela: vai na hora para o brain (sem derrubar o salvamento se ele estiver fora). */
 export const pushScenarioToBrain = (s: any) => brainQuiet('salvar_cenario', scenarioToBrain(s));
-export const pushAgentToBrain = (a: any) => brainQuiet('salvar_agente', agentToBrain(a));
+export const pushAgentToBrain = async (a: any) => {
+  const r = await brainQuiet('salvar_agente', agentToBrain(a));
+  // A recepção do WhatsApp herda as instruções da triagem.
+  if (a.specialty === 'triagem') await brainQuiet('salvar_agente', receptionAgentToBrain(a));
+  return r;
+};
 
 /** Situação da ligação com o brain, para a tela de Integrações. */
 export async function brainStatus() {
@@ -78,11 +134,12 @@ export async function syncTenantToBrain(tenantId: string) {
   ].join('\n\n');
   await brain('atualizar_configuracao', {
     nome: tenant.name,
-    persona,
+    persona: personaWithReception(persona),
     estilo: {
       max_perguntas: 2,
       max_caracteres: 900,
-      termos_proibidos: ['PROMPT'],
+      // A IA só age por ferramenta: lembrete, ligação e e-mail não existem como ação da clínica.
+      termos_proibidos: ['PROMPT', 'lembrete', 'vou ligar', 'ligaremos', 'por e-mail'],
       transferir_sem_pergunta: true,
     },
     politica_dados: { anexos_para_ia: true },
@@ -115,6 +172,10 @@ export async function syncTenantToBrain(tenantId: string) {
     [tenantId],
   );
   for (const a of agents) await brain('salvar_agente', agentToBrain(a));
+  await brain(
+    'salvar_agente',
+    receptionAgentToBrain(agents.find((a) => a.specialty === 'triagem' && a.enabled)),
+  );
   if (!agents.some((a) => a.specialty === 'triagem'))
     await brain('salvar_agente', {
       codigo: 'triagem',

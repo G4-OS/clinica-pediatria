@@ -7,6 +7,15 @@ import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import { aiConfiguration } from '../ai/providers';
+import {
+  brainClose,
+  brainGiveBack,
+  brainTakeOver,
+  RECEPTION_AGENT,
+  retryInBrain,
+  sendToBrain,
+} from '../brain/bridge';
+import { brainEnabled } from '../brain/client';
 import { tenantRules } from '../clinic-rules';
 import { audit, managers, receptionRoles, scopeRow } from '../repository';
 import { ensureQueues } from '../sandbox';
@@ -17,7 +26,8 @@ import { evolution, evolutionConfigured } from './evolution';
 //  2. a Evolution chama POST /api/whatsapp/webhook?token=…; aqui só gravamos a mensagem
 //     (conversa por contato, imagem e PDF como anexos, dedupe pelo id do WhatsApp);
 //  3. o worker (whatsappTick) espera alguns segundos de silêncio, junta as mensagens seguidas
-//     e enfileira a IA antiga — o mesmo runner da Sandbox, em nome de quem conectou o número;
+//     e chama a IA em nome de quem conectou o número: com AI_ENGINE=brain a mensagem vai para o
+//     brain-desk (agente de recepção) e a resposta volta pelo webhook; sem ele, roda o motor local;
 //  4. toda mensagem de saída da conversa (resposta da IA ou da equipe) é enviada pela Evolution.
 
 const instanceFor = (unitId: string) => 'integrar-' + unitId.slice(0, 8);
@@ -422,6 +432,11 @@ export async function whatsappTick() {
       if (state && state !== c.state) await refreshState(c.id, c.instance, state);
     }
   }
+  if (brainEnabled())
+    // Execução que não chegou ao brain ou que ele não devolveu: vira falha, para ser tentada de novo.
+    await query(
+      "UPDATE agent_runs SET status='FAILED',finished_at=now(),error_code=CASE WHEN status='QUEUED' THEN 'BRAIN_UNAVAILABLE' ELSE 'BRAIN_TIMEOUT' END,error_message='O brain não respondeu a tempo.' WHERE provider='brain' AND ((status='QUEUED' AND created_at<now()-interval '2 minutes') OR (status='RUNNING' AND started_at<now()-interval '5 minutes')) AND conversation_id IN (SELECT id FROM conversations WHERE channel='WHATSAPP')",
+    );
   await enqueueDue();
   await closeIdle();
   await deliverOutbox();
@@ -452,12 +467,14 @@ async function closeIdle() {
       minutesOf.set(c.tenant_id, (await tenantRules(c.tenant_id)).whatsapp_close_minutes ?? 5);
     const minutes = minutesOf.get(c.tenant_id)!;
     if (!minutes || Date.now() - new Date(c.last_at).getTime() < minutes * 60000) continue;
+    let closed = false;
     await transaction(async (tx) => {
       const { rowCount } = await tx.query(
         "UPDATE conversations SET status='DONE',stage='COMPLETED',automation_epoch=automation_epoch+1,version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND ai_mode='AI'",
         [c.tenant_id, c.id],
       );
       if (!rowCount) return;
+      closed = true;
       await tx.query(
         "INSERT INTO messages(tenant_id,conversation_id,direction,content) VALUES($1,$2,'SYSTEM',$3)",
         [
@@ -471,6 +488,8 @@ async function closeIdle() {
         [c.tenant_id, c.unit_id, c.requested_by, c.id, JSON.stringify({ minutes })],
       );
     });
+    // O brain encerra a conversa dele também; uma mensagem nova abre outra dos dois lados.
+    if (closed) await brainClose(c.id, 'Sem mensagem do cliente', 'OTHER');
   }
 }
 
@@ -500,6 +519,7 @@ async function enqueueDue() {
   );
   for (const conv of due) {
     try {
+      let runId: string | null = null;
       await transaction(async (c) => {
         const { rows: profiles } = await c.query(
           'SELECT id,name,specialty,instructions,knowledge,version,confidence_threshold,use_scenarios FROM agents WHERE tenant_id=$1 AND enabled=true ORDER BY name',
@@ -507,8 +527,10 @@ async function enqueueDue() {
         );
         const selected = profiles.find((p) => p.specialty === 'triagem') || profiles[0];
         if (!selected) return;
-        await c.query(
-          'INSERT INTO agent_runs(tenant_id,unit_id,conversation_id,input_message_id,requested_by,provider,model,agent_snapshot,automation_epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        const {
+          rows: [run],
+        } = await c.query(
+          'INSERT INTO agent_runs(tenant_id,unit_id,conversation_id,input_message_id,requested_by,provider,model,agent_snapshot,automation_epoch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
           [
             conv.tenant_id,
             conv.unit_id,
@@ -521,13 +543,64 @@ async function enqueueDue() {
             conv.automation_epoch,
           ],
         );
+        runId = run.id;
       });
+      // Motor brain: a execução acontece lá; a resposta volta pelo webhook e sai pela caixa de saída.
+      if (runId && brainEnabled())
+        await dispatchToBrain(
+          conv as { id: string; tenant_id: string; requested_by: string },
+          runId,
+        );
     } catch (e) {
       // Índice one_active_agent_run: outra volta do worker já enfileirou.
       if (!/one_active_agent_run|duplicate/i.test((e as Error).message))
         console.error('WhatsApp: não enfileirou', (e as Error).message);
     }
   }
+}
+
+/**
+ * Entrega ao brain o que o cliente escreveu desde a última vez que o brain recebeu algo desta
+ * conversa (mensagens seguidas vão juntas, com os anexos). Se não há nada novo, a execução anterior
+ * falhou dentro do brain: pede para ele responder de novo, sem reenviar o texto.
+ */
+async function dispatchToBrain(
+  conv: { id: string; tenant_id: string; requested_by: string },
+  runId: string,
+) {
+  const [row] = await query(
+    'SELECT id,unit_id,patient_id,guardian,sandbox,include_clinical_context FROM conversations WHERE tenant_id=$1 AND id=$2',
+    [conv.tenant_id, conv.id],
+  );
+  if (!row) return;
+  const [last] = await query(
+    `SELECT max(im.created_at) AS at FROM agent_runs r JOIN messages im ON im.id=r.input_message_id
+     WHERE r.tenant_id=$1 AND r.conversation_id=$2 AND r.provider='brain' AND r.id<>$3
+       AND (r.status<>'FAILED' OR r.error_code NOT IN('BRAIN_UNAVAILABLE','BRAIN_NO_RUN'))`,
+    [conv.tenant_id, conv.id, runId],
+  );
+  const pending = await query(
+    "SELECT id,content FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='INBOUND' AND ($3::timestamptz IS NULL OR created_at>$3) ORDER BY created_at,id",
+    [conv.tenant_id, conv.id, last?.at ?? null],
+  );
+  if (!pending.length) return retryInBrain(conv.id, runId);
+  const attachmentIds = (
+    await query(
+      'SELECT attachment_id FROM message_attachments WHERE tenant_id=$1 AND message_id=ANY($2::uuid[])',
+      [conv.tenant_id, pending.map((p) => p.id)],
+    )
+  ).map((r) => r.attachment_id as string);
+  await sendToBrain(
+    { tenantId: conv.tenant_id, userId: conv.requested_by } as Context,
+    row as Parameters<typeof sendToBrain>[1],
+    runId,
+    pending
+      .map((p) => String(p.content || '').trim())
+      .filter(Boolean)
+      .join('\n'),
+    attachmentIds,
+    RECEPTION_AGENT,
+  );
 }
 
 /** Avisos a números fora da conversa (o WhatsApp do profissional, quando a IA agenda). */
@@ -615,12 +688,14 @@ async function deliverOutbox() {
 export async function whatsappAiControl(ctx: Context, id: string, input: unknown) {
   permit(ctx, receptionRoles);
   const d = z.object({ ativa: z.boolean() }).strict().parse(input);
-  return transaction(async (c) => {
+  let changed = false;
+  const result = await transaction(async (c) => {
     const conv = await scopeRow(c, ctx, 'conversations', z.uuid().parse(id), true);
     if (conv.channel !== 'WHATSAPP')
       throw new ApiError(422, 'Só conversas do WhatsApp têm IA automática.');
     if (conv.deleted_at || conv.status === 'DONE') throw new ApiError(422, 'Conversa encerrada.');
     if ((conv.ai_mode === 'AI') === d.ativa) return { ai_mode: conv.ai_mode };
+    changed = true;
     await c.query(
       "UPDATE agent_runs SET status='CANCELLED',finished_at=now(),error_message='Controle da conversa alterado.' WHERE tenant_id=$1 AND conversation_id=$2 AND status IN('QUEUED','RUNNING')",
       [ctx.tenantId, id],
@@ -652,4 +727,7 @@ export async function whatsappAiControl(ctx: Context, id: string, input: unknown
     );
     return row;
   });
+  // O brain acompanha quem está com a conversa (sem derrubar a ação se ele estiver fora).
+  if (changed) await (d.ativa ? brainGiveBack(id) : brainTakeOver(id, 'Equipe'));
+  return result;
 }

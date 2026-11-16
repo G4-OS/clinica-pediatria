@@ -2,6 +2,9 @@ import { query } from '@/lib/db';
 import type { Context } from '@/lib/security';
 import { brain, brainQuiet, brainRef, brainEnabled } from './client';
 
+/** Agente do brain que faz o papel da recepção no WhatsApp real (criado pelo brain:sync). */
+export const RECEPTION_AGENT = 'recepcao_whatsapp';
+
 // Ponte entre as conversas da Integrar e o brain-desk: abrir, enviar mensagem da família,
 // registrar mensagem da equipe e mudanças de controle (assumir, devolver, transferir, encerrar).
 
@@ -84,6 +87,27 @@ export async function sendToBrain(
   } catch (e) {
     await query(
       "UPDATE agent_runs SET status='FAILED',error_code='BRAIN_UNAVAILABLE',error_message=$2,finished_at=now() WHERE id=$1 AND status IN('QUEUED','RUNNING')",
+      [runId, (e as Error).message.slice(0, 500)],
+    );
+    return null;
+  }
+}
+
+/**
+ * Nova tentativa de uma mensagem que o brain já recebeu (a execução anterior falhou lá dentro):
+ * pede ao brain para responder de novo a última mensagem, sem reenviar o texto.
+ */
+export async function retryInBrain(conversationId: string, runId: string) {
+  try {
+    const r = await brain('reprocessar', { referencia_externa: brainRef(conversationId) });
+    await query(
+      "UPDATE agent_runs SET status='RUNNING',lease_id=$2,started_at=now(),attempts=1 WHERE id=$1 AND status='QUEUED'",
+      [runId, r.execucao_id],
+    );
+    return r.execucao_id as string;
+  } catch (e) {
+    await query(
+      "UPDATE agent_runs SET status='FAILED',error_code='BRAIN_NO_RUN',error_message=$2,finished_at=now() WHERE id=$1 AND status IN('QUEUED','RUNNING')",
       [runId, (e as Error).message.slice(0, 500)],
     );
     return null;

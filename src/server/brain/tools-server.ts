@@ -8,6 +8,7 @@ import { ApiError } from '@/lib/errors';
 import { zonedInstant } from '@/lib/timezone';
 import { unitTimezone } from '@/server/clinic-rules';
 import { persistPlan } from '@/server/referrals';
+import { receptionToolNames, receptionToolSpecs } from '@/server/ai/reception-tools';
 import { executeTool, toolSpecs, type ToolScope } from '@/server/ai/tools';
 import { brainConfig } from './client';
 
@@ -58,14 +59,14 @@ export async function handleToolsRequest(req: Request) {
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: toolSpecs
-      .filter((t) => !hidden.has(t.name))
-      .map((t) => ({ name: t.name, description: t.description, inputSchema: t.schema as any })),
+    // As ferramentas de recepção (cadastrar, agendar, remarcar, cancelar) só valem no WhatsApp real.
+    tools: [...toolSpecs.filter((t) => !hidden.has(t.name)), ...receptionToolSpecs].map((t) => ({ name: t.name, description: t.description, inputSchema: t.schema as any })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
     try {
-      if (hidden.has(name) || !toolSpecs.some((t) => t.name === name))
+      const isReception = receptionToolNames.has(name);
+      if (hidden.has(name) || !(isReception || toolSpecs.some((t) => t.name === name)))
         throw new ApiError(422, 'Ferramenta não disponível.');
       const meta = (request.params._meta as any)?.[META_KEY] || {};
       const parsed = contextSchema.safeParse(meta.contexto);
@@ -73,11 +74,16 @@ export async function handleToolsRequest(req: Request) {
       const c = parsed.data;
       const runId: string = meta.execucao_id || c.conversation_id;
       const [conv] = await query(
-        'SELECT id,patient_id,sandbox,guardian,include_clinical_context,ai_mode FROM conversations WHERE tenant_id=$1 AND unit_id=$2 AND id=$3 AND deleted_at IS NULL',
+        'SELECT id,patient_id,sandbox,guardian,include_clinical_context,ai_mode,channel FROM conversations WHERE tenant_id=$1 AND unit_id=$2 AND id=$3 AND deleted_at IS NULL',
         [c.tenant_id, c.unit_id, c.conversation_id],
       );
       if (!conv) throw new ApiError(404, 'Conversa não encontrada.');
       if (conv.ai_mode !== 'AI') throw new ApiError(409, 'A equipe assumiu este atendimento.');
+      const realWhatsapp = conv.channel === 'WHATSAPP' && !conv.sandbox;
+      if (isReception && !realWhatsapp)
+        throw new ApiError(422, 'Esta ação só existe no atendimento real pelo WhatsApp.');
+      if (realWhatsapp && name === 'preparar_agendamento')
+        throw new ApiError(422, 'No WhatsApp a reserva é direta: use agendar_consulta.');
       const scope: ToolScope = {
         tenantId: c.tenant_id,
         unitId: c.unit_id,
@@ -87,6 +93,8 @@ export async function handleToolsRequest(req: Request) {
         knownProfessionalIds: knownFor(runId),
         agentSpecialty: meta.agente,
         scenariosEnabled: false,
+        conversationId: c.conversation_id,
+        channel: conv.channel,
       };
       const result = (await executeTool(scope, name, request.params.arguments || {})) as any;
       // Efeitos que o motor local aplicava ao fim da execução: aqui acontecem na própria ferramenta.
