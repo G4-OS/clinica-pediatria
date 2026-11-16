@@ -58,6 +58,9 @@ async function call<T = Json>(
   return json as T;
 }
 
+// MESSAGES_UPDATE traz o recibo de cada mensagem enviada (entregue, lida).
+const WEBHOOK_EVENTS = ['MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'];
+
 export const evolution = {
   /** Cria a instância (um número) já com o webhook apontado para a clínica. */
   createInstance: (instance: string, webhookUrl: string) =>
@@ -72,7 +75,7 @@ export const evolution = {
         url: webhookUrl,
         byEvents: false,
         base64: true,
-        events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'],
+        events: WEBHOOK_EVENTS,
       },
     }),
 
@@ -84,7 +87,7 @@ export const evolution = {
         url: webhookUrl,
         byEvents: false,
         base64: true,
-        events: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'],
+        events: WEBHOOK_EVENTS,
       },
     }),
 

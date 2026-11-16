@@ -71,6 +71,15 @@ export async function applyEvent(ev: BrainEvent) {
     );
     return;
   }
+  // Id da resposta da IA dentro do brain: a clínica usa para contar a ele se a mensagem foi entregue.
+  if (ev.event === 'mensagem.ia') {
+    if (ev.data.mensagem_id && ev.data.execucao_id)
+      await query(
+        "UPDATE agent_runs SET brain_message_id=$3 WHERE tenant_id=$1 AND conversation_id=$2 AND provider='brain' AND lease_id=$4",
+        [ctx.tenant_id, conversationId, ev.data.mensagem_id, ev.data.execucao_id],
+      );
+    return;
+  }
   // Ciclo de vida que o brain conduz sozinho: IA resolveu, família sumiu (lembrete), encerramento.
   if (ev.event === 'conversa.resolvida') {
     await query(

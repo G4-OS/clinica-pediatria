@@ -84,6 +84,27 @@ export async function handleToolsRequest(req: Request) {
         throw new ApiError(422, 'Esta ação só existe no atendimento real pelo WhatsApp.');
       if (realWhatsapp && name === 'preparar_agendamento')
         throw new ApiError(422, 'No WhatsApp a reserva é direta: use agendar_consulta.');
+      // Recepção: o plano de um laudo é montado uma vez. Sem documento novo e com o mesmo paciente,
+      // refazer só gasta tempo da família e duplica trabalho da equipe.
+      if (realWhatsapp && name === 'montar_plano_encaminhamento') {
+        const [plan] = await query(
+          `SELECT 1 FROM referral_plans p WHERE p.tenant_id=$1 AND p.conversation_id=$2 AND p.status='ACTIVE'
+             AND p.patient_id IS NOT DISTINCT FROM $3
+             AND NOT EXISTS(SELECT 1 FROM sandbox_attachments a WHERE a.tenant_id=p.tenant_id AND a.conversation_id=p.conversation_id AND a.created_at>p.created_at)`,
+          [c.tenant_id, c.conversation_id, conv.patient_id],
+        );
+        if (plan) {
+          const done = {
+            plano_ja_montado: true,
+            proximo_passo:
+              'O plano deste documento já foi montado nesta conversa e está com a equipe. Não monte de novo. Se a família escolheu um horário que você ofereceu, chame agendar_consulta agora; se ainda não ofereceu horários, chame buscar_horarios.',
+          };
+          return {
+            content: [{ type: 'text', text: JSON.stringify(done) }],
+            structuredContent: done,
+          };
+        }
+      }
       const scope: ToolScope = {
         tenantId: c.tenant_id,
         unitId: c.unit_id,

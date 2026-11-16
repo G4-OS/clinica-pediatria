@@ -15,7 +15,7 @@ import {
   retryInBrain,
   sendToBrain,
 } from '../brain/bridge';
-import { brainEnabled } from '../brain/client';
+import { brain, brainEnabled } from '../brain/client';
 import { tenantRules } from '../clinic-rules';
 import { audit, managers, receptionRoles, scopeRow } from '../repository';
 import { ensureQueues } from '../sandbox';
@@ -263,11 +263,41 @@ export async function whatsappWebhook(token: string | null, body: any) {
       await query('UPDATE whatsapp_connections SET qr=$2,qr_at=now() WHERE id=$1', [conn.id, qr]);
     return { ok: true };
   }
+  if (event === 'messages.update') {
+    for (const d of Array.isArray(body?.data) ? body.data : [body?.data])
+      if (d) await applyReceipt(conn.tenant_id, d);
+    return { ok: true };
+  }
   if (event !== 'messages.upsert') return { ok: true, ignorado: event };
   const items = Array.isArray(body?.data) ? body.data : [body?.data];
   let gravadas = 0;
   for (const d of items) if (d && (await ingest(conn, d))) gravadas++;
   return { ok: true, gravadas };
+}
+
+// Recibo de uma mensagem enviada pela clínica. O status só avança (enviada → entregue → lida);
+// recibo atrasado ou repetido não volta atrás.
+const receiptStatus: Record<string, [string, number]> = {
+  SERVER_ACK: ['sent', 1],
+  DELIVERY_ACK: ['delivered', 2],
+  READ: ['read', 3],
+  PLAYED: ['read', 3],
+  ERROR: ['failed', 2],
+  '0': ['failed', 2],
+  '2': ['sent', 1],
+  '3': ['delivered', 2],
+  '4': ['read', 3],
+  '5': ['read', 3],
+};
+async function applyReceipt(tenantId: string, d: any) {
+  const externalId = String(d.keyId ?? d.key?.id ?? '');
+  const to = receiptStatus[String(d.status ?? d.update?.status ?? '').toUpperCase()];
+  if (!externalId || !to) return;
+  await query(
+    `UPDATE messages SET delivery_status=$3 WHERE tenant_id=$1 AND external_id=$2 AND direction='OUTBOUND'
+       AND (CASE delivery_status WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 WHEN 'failed' THEN 2 ELSE 1 END) < $4`,
+    [tenantId, externalId, to[0], to[1]],
+  );
 }
 
 async function ingest(conn: any, d: any) {
@@ -441,6 +471,47 @@ export async function whatsappTick() {
   await closeIdle();
   await deliverOutbox();
   await deliverNotifications();
+  await reportDeliveryToBrain();
+}
+
+/**
+ * Conta ao brain o que aconteceu com cada resposta da IA (enviada, entregue, lida, falhou). O canal
+ * é da clínica, então só ela sabe; o brain usa isso nas métricas e nos alertas de entrega.
+ */
+export async function reportDeliveryToBrain() {
+  if (!brainEnabled()) return;
+  const rows = await query(
+    `SELECT m.id,m.delivery_status,m.external_id,m.delivery_error,r.brain_message_id
+     FROM messages m JOIN agent_runs r ON r.id=m.agent_run_id AND r.tenant_id=m.tenant_id
+     WHERE m.direction='OUTBOUND' AND m.agent_run_id IS NOT NULL
+       AND m.delivery_status IN('sent','delivered','read','failed')
+       AND m.brain_reported IS DISTINCT FROM m.delivery_status
+       AND r.provider='brain' AND r.brain_message_id IS NOT NULL
+       AND m.created_at > now() - interval '2 days'
+     ORDER BY m.created_at LIMIT 20`,
+  );
+  for (const r of rows) {
+    try {
+      await brain('informar_status_entrega', {
+        mensagem_id: r.brain_message_id,
+        status: r.delivery_status,
+        ...(r.external_id ? { id_externo: r.external_id } : {}),
+        ...(r.delivery_status === 'failed'
+          ? {
+              motivo: /desconectado|not connected|connection closed/i.test(r.delivery_error || '')
+                ? 'canal_indisponivel'
+                : 'outro',
+              erro_mensagem: String(r.delivery_error || 'Falha no envio.').slice(0, 500),
+            }
+          : {}),
+      });
+    } catch (e) {
+      // Brain fora do ar: tenta na próxima volta. Outro erro (mensagem que o brain não conhece) não se repete.
+      if (e instanceof ApiError && e.status === 503) return;
+      console.error('[brain] informar_status_entrega', (e as Error).message);
+    }
+    await query('UPDATE messages SET brain_reported=$2 WHERE id=$1', [r.id, r.delivery_status]);
+  }
 }
 
 /**
