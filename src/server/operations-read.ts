@@ -183,7 +183,7 @@ export async function waitlist(ctx: Context, unit: string) {
   };
 }
 export const defaultSettings = {
-  /** Inatividade da família nas conversas com a IA (aplicada pelo brain-desk). Desligada até a clínica ligar. */
+  /** Inatividade da família nas conversas com a IA (aplicada pelo Desk Core). Desligada até a clínica ligar. */
   ai_inactivity: {
     enabled: false,
     reminder_minutes: 10,

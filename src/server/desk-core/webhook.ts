@@ -1,13 +1,13 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { query, transaction } from '@/lib/db';
 import { tenantSpecialties } from '@/server/specialties';
-import { brainConfig } from './client';
+import { deskCoreConfig } from './client';
 
-// Eventos do brain-desk. O que importa para a Integrar é o fim de cada execução da IA:
+// Eventos do desk-core. O que importa para a Integrar é o fim de cada execução da IA:
 // a resposta vira mensagem, a decisão vira fila/estágio da conversa e a linha de agent_runs
 // (criada ao enviar a mensagem) recebe decisão e rastro, como no motor local.
 
-type BrainEvent = {
+type DeskCoreEvent = {
   id: string;
   event: string;
   created_at: string;
@@ -18,7 +18,7 @@ type BrainEvent = {
 const seen = new Map<string, number>();
 
 export function verifySignature(header: string | null, raw: string) {
-  const secret = brainConfig().webhookSecret;
+  const secret = deskCoreConfig().webhookSecret;
   const m = /^t=(\d+),v1=([0-9a-f]+)$/.exec(header || '');
   if (!secret || !m) return false;
   if (Math.abs(Date.now() / 1000 - Number(m[1])) > 300) return false;
@@ -28,13 +28,13 @@ export function verifySignature(header: string | null, raw: string) {
   );
 }
 
-export async function handleBrainEvent(req: Request) {
-  if (!brainConfig().enabled)
-    return Response.json({ error: 'AI_ENGINE não é brain.' }, { status: 404 });
+export async function handleDeskCoreEvent(req: Request) {
+  if (!deskCoreConfig().enabled)
+    return Response.json({ error: 'AI_ENGINE não é desk-core.' }, { status: 404 });
   const raw = await req.text();
-  if (!verifySignature(req.headers.get('x-brain-signature'), raw))
+  if (!verifySignature(req.headers.get('x-desk-signature'), raw))
     return Response.json({ error: 'Assinatura inválida.' }, { status: 401 });
-  let ev: BrainEvent;
+  let ev: DeskCoreEvent;
   try {
     ev = JSON.parse(raw);
   } catch {
@@ -46,7 +46,7 @@ export async function handleBrainEvent(req: Request) {
   try {
     await applyEvent(ev);
   } catch (e) {
-    console.error('[brain-webhook]', ev.event, (e as Error).message);
+    console.error('[desk-core-webhook]', ev.event, (e as Error).message);
     return Response.json({ error: 'Falha ao aplicar o evento.' }, { status: 500 });
   }
   return new Response(null, { status: 204 });
@@ -54,33 +54,33 @@ export async function handleBrainEvent(req: Request) {
 
 const now = () => new Date().toISOString();
 
-export async function applyEvent(ev: BrainEvent) {
+export async function applyEvent(ev: DeskCoreEvent) {
   const ctx = ev.conversation.context || {};
   const conversationId = /^integrar:(.+)$/.exec(ev.conversation.external_ref)?.[1];
   if (!conversationId || !ctx.tenant_id) return;
   if (ev.event === 'execucao.falhou') {
     await query(
-      "UPDATE agent_runs SET status='FAILED',error_code=$3,error_message=$4,finished_at=now() WHERE tenant_id=$1 AND conversation_id=$2 AND provider='brain' AND status IN('QUEUED','RUNNING') AND (lease_id=$5 OR lease_id IS NULL)",
+      "UPDATE agent_runs SET status='FAILED',error_code=$3,error_message=$4,finished_at=now() WHERE tenant_id=$1 AND conversation_id=$2 AND provider='desk-core' AND status IN('QUEUED','RUNNING') AND (lease_id=$5 OR lease_id IS NULL)",
       [
         ctx.tenant_id,
         conversationId,
-        ev.data.codigo || 'BRAIN_ERROR',
+        ev.data.codigo || 'DESK_CORE_ERROR',
         ev.data.erro || 'A IA não concluiu.',
         ev.data.execucao_id,
       ],
     );
     return;
   }
-  // Id da resposta da IA dentro do brain: a clínica usa para contar a ele se a mensagem foi entregue.
+  // Id da resposta da IA dentro do Desk Core: a clínica usa para contar a ele se a mensagem foi entregue.
   if (ev.event === 'mensagem.ia') {
     if (ev.data.mensagem_id && ev.data.execucao_id)
       await query(
-        "UPDATE agent_runs SET brain_message_id=$3 WHERE tenant_id=$1 AND conversation_id=$2 AND provider='brain' AND lease_id=$4",
+        "UPDATE agent_runs SET desk_core_message_id=$3 WHERE tenant_id=$1 AND conversation_id=$2 AND provider='desk-core' AND lease_id=$4",
         [ctx.tenant_id, conversationId, ev.data.mensagem_id, ev.data.execucao_id],
       );
     return;
   }
-  // Ciclo de vida que o brain conduz sozinho: IA resolveu, família sumiu (lembrete), encerramento.
+  // Ciclo de vida que o Desk Core conduz sozinho: IA resolveu, família sumiu (lembrete), encerramento.
   if (ev.event === 'conversa.resolvida') {
     await query(
       "UPDATE conversations SET stage='RESOLVED',summary=COALESCE(NULLIF($3,''),summary),version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND deleted_at IS NULL",
@@ -97,14 +97,14 @@ export async function applyEvent(ev: BrainEvent) {
     return;
   }
   if (ev.event === 'conversa.encerrada') {
-    if (ev.data.origem !== 'brain') return; // a equipe encerrou pela Integrar: já está DONE aqui
+    if (ev.data.origem !== 'desk-core') return; // a equipe encerrou pela Integrar: já está DONE aqui
     const outcome = String(ev.data.desfecho || 'OTHER');
     const label =
       outcome === 'RESOLVED'
         ? 'Atendimento concluído pela IA: a família não respondeu mais após a resolução.'
         : outcome === 'ABANDONED'
           ? 'Atendimento encerrado por inatividade: a família não respondeu.'
-          : 'Atendimento encerrado pelo brain-desk.';
+          : 'Atendimento encerrado pelo desk-core.';
     await transaction(async (c) => {
       const { rowCount } = await c.query(
         "UPDATE conversations SET status='DONE',stage='COMPLETED',outcome=$3,close_reason=$4,ai_mode='HUMAN',automation_epoch=automation_epoch+1,version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'DONE' AND deleted_at IS NULL",
@@ -130,7 +130,7 @@ export async function applyEvent(ev: BrainEvent) {
     const {
       rows: [run],
     } = await c.query(
-      "SELECT * FROM agent_runs WHERE tenant_id=$1 AND conversation_id=$2 AND provider='brain' AND status IN('QUEUED','RUNNING') AND (lease_id=$3 OR lease_id IS NULL) ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+      "SELECT * FROM agent_runs WHERE tenant_id=$1 AND conversation_id=$2 AND provider='desk-core' AND status IN('QUEUED','RUNNING') AND (lease_id=$3 OR lease_id IS NULL) ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
       [ctx.tenant_id, conversationId, d.execucao_id],
     );
     if (!run) return;
@@ -148,7 +148,7 @@ export async function applyEvent(ev: BrainEvent) {
       {
         at: now(),
         kind: 'run',
-        title: 'Execução no brain-desk',
+        title: 'Execução no Desk Core',
         data: { execucao_id: d.execucao_id, agente: d.agente },
       },
       ...(d.ferramentas || []).map((f: any) => ({
@@ -289,7 +289,7 @@ export async function applyEvent(ev: BrainEvent) {
         run.unit_id,
         run.requested_by,
         conversationId,
-        JSON.stringify({ runId: run.id, engine: 'brain', destination: decision.destination }),
+        JSON.stringify({ runId: run.id, engine: 'desk-core', destination: decision.destination }),
       ],
     );
   });

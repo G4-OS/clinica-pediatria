@@ -3,7 +3,7 @@ import { transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { permit, type Context } from '@/lib/security';
 import { audit, scopeRow, version, receptionRoles, clinicalAccess } from './repository';
-import { brainClose, brainTransfer } from './brain/bridge';
+import { deskCoreClose, deskCoreTransfer } from './desk-core/bridge';
 export async function transferConversation(ctx: Context, id: string, input: unknown) {
   permit(ctx, receptionRoles);
   const d = z
@@ -61,7 +61,9 @@ export async function transferConversation(ctx: Context, id: string, input: unkn
       assignedUserId: d.assigned_user_id || null,
     });
     after = () =>
-      d.status === 'DONE' ? brainClose(id, d.reason) : brainTransfer(id, queue.code, d.reason);
+      d.status === 'DONE'
+        ? deskCoreClose(id, d.reason)
+        : deskCoreTransfer(id, queue.code, d.reason);
     return row;
   });
   if (after) await after();

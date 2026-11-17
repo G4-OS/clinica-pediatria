@@ -1,7 +1,10 @@
 import { ApiError } from '@/lib/errors';
 
-// Cliente da Evolution API (WhatsApp não oficial, Baileys), rodando em compose.whatsapp.yaml.
-// Toda chamada leva a chave global (EVOLUTION_API_KEY) no cabeçalho apikey.
+// Cliente da Evolution API (WhatsApp não oficial, Baileys). Dois modos:
+//  - servidor próprio (compose.whatsapp.yaml): EVOLUTION_API_KEY é a chave global e a clínica cria
+//    uma instância por unidade;
+//  - servidor compartilhado (multiempresa): EVOLUTION_INSTANCE é a instância que o operador criou e
+//    EVOLUTION_API_KEY é a chave dela. A clínica não cria nem apaga instância.
 
 type Json = Record<string, any>;
 
@@ -14,6 +17,11 @@ function config() {
       'WhatsApp não configurado: defina EVOLUTION_URL e EVOLUTION_API_KEY no .env.',
     );
   return { url, key };
+}
+
+/** Nome da instância no servidor compartilhado; null quando a clínica tem servidor próprio. */
+export function fixedInstance() {
+  return process.env.EVOLUTION_INSTANCE?.trim() || null;
 }
 
 export function evolutionConfigured() {
@@ -59,7 +67,12 @@ async function call<T = Json>(
 }
 
 // MESSAGES_UPDATE traz o recibo de cada mensagem enviada (entregue, lida).
-const WEBHOOK_EVENTS = ['MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'];
+const WEBHOOK_EVENTS = [
+  'MESSAGES_UPSERT',
+  'MESSAGES_UPDATE',
+  'CONNECTION_UPDATE',
+  'QRCODE_UPDATED',
+];
 
 export const evolution = {
   /** Cria a instância (um número) já com o webhook apontado para a clínica. */

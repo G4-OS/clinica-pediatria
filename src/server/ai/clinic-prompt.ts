@@ -1,5 +1,5 @@
 // Regras fixas do atendimento da clínica. Usadas pelo motor local (runner) e, como persona,
-// pelo brain-desk (sync). Os nomes das ferramentas de troca de agente e de decisão mudam entre os dois.
+// pelo Desk Core (sync). Os nomes das ferramentas de troca de agente e de decisão mudam entre os dois.
 
 export function clinicRules(t: { switchTool: string; finalTool: string }) {
   return [

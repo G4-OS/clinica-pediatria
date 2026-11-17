@@ -70,7 +70,7 @@ export function OperationalSettings({ unitId, tab }: { unitId: string; tab: stri
                 <h3>Inatividade da família nas conversas com a IA</h3>
               </div>
               <p className="muted small">
-                Executado pelo brain-desk: sem resposta da família depois do lembrete, a conversa é
+                Executado pelo desk-core: sem resposta da família depois do lembrete, a conversa é
                 encerrada como resolvida (se a IA já tinha concluído) ou abandonada. A equipe não é
                 afetada: conversas assumidas por alguém ficam fora desta regra.
               </p>

@@ -10,7 +10,7 @@ import {
 import { Badge } from '@/components/atoms/badge';
 import { PageFrame } from '@/components/organisms/page-frame';
 import { EmailBoard } from '@/components/organisms/email-board';
-import { BrainCard } from '@/components/organisms/brain-card';
+import { DeskCoreCard } from '@/components/organisms/desk-core-card';
 import { WhatsappBoard } from '@/components/organisms/whatsapp-board';
 import { useWorkspaceContext } from '@/components/templates/workspace-context';
 import { canManageClinic } from '@/lib/navigation';
@@ -58,7 +58,7 @@ export function IntegrationsPage() {
         conectado abaixo para um teste real; o Sandbox de IA continua disponível em WhatsApp.
       </div>
       <div className="agent-grid">
-        <BrainCard />
+        <DeskCoreCard />
         {connectors.map(({ title, icon: Icon, description, available }) => (
           <div className="card agent-card" key={title}>
             <span className="agent-icon">

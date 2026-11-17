@@ -19,14 +19,14 @@ type Status = {
   inatividade: { reminder_minutes: number | null; close_minutes: number | null } | null;
 };
 
-/** Ligação com o brain-desk: situação e botão para reenviar a configuração da clínica. */
-export function BrainCard() {
+/** Ligação com o desk-core: situação e botão para reenviar a configuração da clínica. */
+export function DeskCoreCard() {
   const add = useNotices((s) => s.add);
   const [status, setStatus] = useState<Status | null>(null),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const load = () =>
-    api<Status>('brain/status')
+    api<Status>('desk-core/status')
       .then((s) => {
         setStatus(s);
         setError('');
@@ -45,18 +45,18 @@ export function BrainCard() {
   const label = !status
     ? 'Consultando…'
     : !status.enabled
-      ? 'Motor local (AI_ENGINE≠brain)'
+      ? 'Motor local (AI_ENGINE≠desk-core)'
       : !status.configured
-        ? 'Variáveis BRAIN_* incompletas'
+        ? 'Variáveis DESK_CORE_* incompletas'
         : status.online
           ? 'Conectado'
-          : 'Brain fora do ar';
+          : 'Desk Core fora do ar';
   return (
     <div className="card agent-card">
       <span className="agent-icon">
         <BrainCircuit size={24} />
       </span>
-      <h2>brain-desk (motor de IA)</h2>
+      <h2>desk-core (motor de IA)</h2>
       <p>
         Núcleo de atendimento por IA separado, ligado por MCP. Persona, filas, agentes, cenários e a
         regra de inatividade saem daqui para lá; respostas, transferências e encerramentos voltam
@@ -65,7 +65,7 @@ export function BrainCard() {
       <Badge value={tone} label={label} />
       {status?.enabled && status.online && (
         <small className="muted">
-          {status.empresa ? `Empresa no brain: ${status.empresa} · ` : ''}
+          {status.empresa ? `Empresa no Desk Core: ${status.empresa} · ` : ''}
           {status.filas ?? '?'} filas · {status.agentes ?? '?'} agentes ·{' '}
           {status.provedor_disponivel ? 'provedor de IA pronto' : 'provedor de IA sem chave'}
           {status.inatividade?.close_minutes
@@ -85,12 +85,12 @@ export function BrainCard() {
             onClick={async () => {
               setBusy(true);
               try {
-                const r = await post('brain/sync', {});
+                const r = await post('desk-core/sync', {});
                 add(
-                  `Enviado ao brain: ${r.filas} filas, ${r.agentes} agentes, ${r.cenarios} cenários.` +
+                  `Enviado ao Desk Core: ${r.filas} filas, ${r.agentes} agentes, ${r.cenarios} cenários.` +
                     (r.ferramentas?.ok
                       ? ''
-                      : ` Atenção: o brain não listou as ferramentas da clínica (${r.ferramentas?.erro || 'erro'}).`),
+                      : ` Atenção: o Desk Core não listou as ferramentas da clínica (${r.ferramentas?.erro || 'erro'}).`),
                 );
                 await load();
               } catch (e) {
@@ -100,7 +100,7 @@ export function BrainCard() {
               }
             }}
           >
-            {busy ? 'Sincronizando…' : 'Sincronizar com o brain'}
+            {busy ? 'Sincronizando…' : 'Sincronizar com o Desk Core'}
           </Button>
         </div>
       )}

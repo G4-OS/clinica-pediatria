@@ -21,8 +21,8 @@ import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import * as s from '@/lib/schemas';
-import { brainTakeOver, brainTeamMessage } from './brain/bridge';
-import { pushAgentToBrain } from './brain/sync';
+import { deskCoreTakeOver, deskCoreTeamMessage } from './desk-core/bridge';
+import { pushAgentToDeskCore } from './desk-core/sync';
 import {
   audit,
   scopeRow,
@@ -217,7 +217,7 @@ export async function create(ctx: Context, resource: string, input: unknown) {
     });
   }
   const row = await transaction((c) => createWithClient(c, ctx, resource, input));
-  if (resource === 'agents') await pushAgentToBrain(row);
+  if (resource === 'agents') await pushAgentToDeskCore(row);
   return row;
 }
 
@@ -343,8 +343,8 @@ export async function update(ctx: Context, resource: string, id: string, input: 
     });
     return row;
   });
-  // Agente editado na tela vai na hora para o brain-desk (quando o motor é o brain).
-  if (resource === 'agents') await pushAgentToBrain(updated);
+  // Agente editado na tela vai na hora para o Desk Core (quando o motor é o Desk Core).
+  if (resource === 'agents') await pushAgentToDeskCore(updated);
   return updated;
 }
 export async function detail(ctx: Context, resource: string, id: string) {
@@ -1076,10 +1076,10 @@ export async function command(
       await audit(c, ctx, 'message.local_created', 'conversations', id, conv.unit_id);
       return msg;
     });
-    // O brain guarda o histórico e sabe que a equipe assumiu (não derruba a resposta se estiver fora).
+    // O Desk Core guarda o histórico e sabe que a equipe assumiu (não derruba a resposta se estiver fora).
     if (whatsapp) {
-      if (paused) await brainTakeOver(id, 'Equipe');
-      await brainTeamMessage(id, d.content, 'Equipe');
+      if (paused) await deskCoreTakeOver(id, 'Equipe');
+      await deskCoreTeamMessage(id, d.content, 'Equipe');
     }
     return created;
   }

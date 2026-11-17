@@ -13,7 +13,7 @@ import { assertSpecialties } from './specialties';
 import { specialtyCode } from '@/lib/schemas';
 import { createProposal, decideProposal, conversationControl } from './conversation-workflow';
 import { createAppointmentsWithClient } from './service';
-import { brainInactivity } from './brain/bridge';
+import { deskCoreInactivity } from './desk-core/bridge';
 import { appointmentSchema } from '@/lib/schemas';
 import { prepareDueContacts } from './automations';
 import { rescheduleAppointment, registerAbsence, transferProfessional } from './scheduling';
@@ -587,7 +587,7 @@ export async function operation(ctx: Context, input: unknown) {
             .max(20),
           // Horários e regras operacionais (ver src/lib/clinic-rules.ts).
           rules: clinicRulesSchema.optional(),
-          // Inatividade da família nas conversas com a IA (executada pelo brain-desk).
+          // Inatividade da família nas conversas com a IA (executada pelo Desk Core).
           ai_inactivity: z
             .object({
               enabled: z.boolean(),
@@ -638,8 +638,8 @@ export async function operation(ctx: Context, input: unknown) {
       });
       return { ok: true };
     });
-    // A política de inatividade roda no brain: leva a configuração para lá (sem derrubar o salvamento se ele estiver fora).
-    if (d.value.ai_inactivity) await brainInactivity(d.value.ai_inactivity);
+    // A política de inatividade roda no Desk Core: leva a configuração para lá (sem derrubar o salvamento se ele estiver fora).
+    if (d.value.ai_inactivity) await deskCoreInactivity(d.value.ai_inactivity);
     return saved;
   }
   if (b.operation === 'UNIT_HOURS_SAVE') {

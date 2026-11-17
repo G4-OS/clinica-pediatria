@@ -103,8 +103,8 @@ export function WhatsappBoard() {
       {error && <p className="error-banner">{error}</p>}
       {s && !s.configurado && (
         <p className="error-banner">
-          Servidor de WhatsApp não configurado. Suba a Evolution API (compose.whatsapp.yaml) e
-          defina EVOLUTION_URL e EVOLUTION_API_KEY no .env.
+          Servidor de WhatsApp não configurado. Suba a Evolution API (compose.whatsapp.yaml) ou use
+          o servidor compartilhado, e defina EVOLUTION_URL e EVOLUTION_API_KEY no .env.
         </p>
       )}
       {s?.erro_servidor && <p className="error-banner">{s.erro_servidor}</p>}

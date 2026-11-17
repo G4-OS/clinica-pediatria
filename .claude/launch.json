@@ -45,7 +45,7 @@
       "port": 3100,
       "url": "http://localhost:3100",
       "env": {
-        "BRAIN_URL": "http://127.0.0.1:4101"
+        "DESK_CORE_URL": "http://127.0.0.1:4101"
       }
     },
     {
@@ -60,11 +60,11 @@
       "port": 3100,
       "url": "http://localhost:3100",
       "env": {
-        "BRAIN_URL": "http://127.0.0.1:4101"
+        "DESK_CORE_URL": "http://127.0.0.1:4101"
       }
     },
     {
-      "name": "brain-painel",
+      "name": "desk-core-painel",
       "runtimeExecutable": "npm.cmd",
       "runtimeArgs": [
         "--prefix",

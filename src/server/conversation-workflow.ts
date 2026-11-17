@@ -13,7 +13,7 @@ import {
 import { createAppointmentsWithClient } from './service';
 import { appointmentSchema } from '@/lib/schemas';
 import { onProposalDecided, addPlanSpecialties } from './referral-scheduling';
-import { brainClose, brainTakeOver } from './brain/bridge';
+import { deskCoreClose, deskCoreTakeOver } from './desk-core/bridge';
 export async function teamQueue(ctx: Context, unit: string) {
   permit(ctx, receptionRoles);
   assertUnit(ctx, unit);
@@ -232,8 +232,8 @@ export async function decideProposal(ctx: Context, unit: string, input: unknown)
 }
 export async function conversationControl(ctx: Context, unit: string, input: unknown) {
   const r = await conversationControlTx(ctx, unit, input);
-  if (r.action === 'CLOSE') await brainClose(r.id, 'Encerrado pela equipe.');
-  else await brainTakeOver(r.id, ctx.name);
+  if (r.action === 'CLOSE') await deskCoreClose(r.id, 'Encerrado pela equipe.');
+  else await deskCoreTakeOver(r.id, ctx.name);
   return r.result;
 }
 async function conversationControlTx(ctx: Context, unit: string, input: unknown) {

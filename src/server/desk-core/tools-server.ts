@@ -10,14 +10,14 @@ import { unitTimezone } from '@/server/clinic-rules';
 import { persistPlan } from '@/server/referrals';
 import { receptionToolNames, receptionToolSpecs } from '@/server/ai/reception-tools';
 import { executeTool, toolSpecs, type ToolScope } from '@/server/ai/tools';
-import { brainConfig } from './client';
+import { deskCoreConfig } from './client';
 
-// Servidor MCP da Integrar: expõe as ferramentas da clínica para o brain-desk.
+// Servidor MCP da Integrar: expõe as ferramentas da clínica para o desk-core.
 // O contexto (tenant, unidade, paciente, prontuário autorizado) vem de _meta, definido pela própria
-// Integrar ao abrir a conversa no brain. A IA não consegue alterá-lo.
+// Integrar ao abrir a conversa no Desk Core. A IA não consegue alterá-lo.
 
-const META_KEY = 'brain-desk/conversa';
-// Ferramentas que o brain já tem por conta própria ou que são internas do motor local.
+const META_KEY = 'desk-core/conversa';
+// Ferramentas que o Desk Core já tem por conta própria ou que são internas do motor local.
 const hidden = new Set(['finalizar_atendimento', 'consultar_cenarios']);
 
 const contextSchema = z.object({
@@ -29,7 +29,7 @@ const contextSchema = z.object({
   requested_by: z.uuid(),
 });
 
-// Profissionais consultados durante uma execução do brain (para preparar_agendamento só aceitar IDs vistos).
+// Profissionais consultados durante uma execução do Desk Core (para preparar_agendamento só aceitar IDs vistos).
 const known = new Map<string, { ids: Set<string>; at: number }>();
 function knownFor(runId: string) {
   for (const [k, v] of known) if (Date.now() - v.at > 15 * 60000) known.delete(k);
@@ -40,7 +40,7 @@ function knownFor(runId: string) {
 }
 
 export function authorizedTools(authorization: string | null) {
-  const secret = brainConfig().toolsSecret;
+  const secret = deskCoreConfig().toolsSecret;
   const given = /^Bearer\s+(.+)$/i.exec(authorization || '')?.[1] || '';
   return (
     !!secret &&
@@ -50,8 +50,8 @@ export function authorizedTools(authorization: string | null) {
 }
 
 export async function handleToolsRequest(req: Request) {
-  if (!brainConfig().enabled)
-    return Response.json({ error: 'AI_ENGINE não é brain.' }, { status: 404 });
+  if (!deskCoreConfig().enabled)
+    return Response.json({ error: 'AI_ENGINE não é desk-core.' }, { status: 404 });
   if (!authorizedTools(req.headers.get('authorization')))
     return Response.json({ error: 'Não autorizado.' }, { status: 401 });
   const server = new Server(
@@ -60,7 +60,11 @@ export async function handleToolsRequest(req: Request) {
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     // As ferramentas de recepção (cadastrar, agendar, remarcar, cancelar) só valem no WhatsApp real.
-    tools: [...toolSpecs.filter((t) => !hidden.has(t.name)), ...receptionToolSpecs].map((t) => ({ name: t.name, description: t.description, inputSchema: t.schema as any })),
+    tools: [...toolSpecs.filter((t) => !hidden.has(t.name)), ...receptionToolSpecs].map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.schema as any,
+    })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
@@ -177,7 +181,7 @@ export async function handleToolsRequest(req: Request) {
               e.issues.map((i) => i.path.join('.') + ' ' + i.message).join('; ')
             : 'Falha interna na ferramenta.';
       if (!(e instanceof ApiError) && !(e instanceof z.ZodError))
-        console.error('[brain-tools]', name, e);
+        console.error('[desk-core-tools]', name, e);
       return { isError: true, content: [{ type: 'text', text: message }] };
     }
   });
@@ -193,10 +197,10 @@ export async function handleToolsRequest(req: Request) {
   }
 }
 
-/** Execução pendente da conversa (criada ao enviar a mensagem ao brain); a última, se houver. */
+/** Execução pendente da conversa (criada ao enviar a mensagem ao Desk Core); a última, se houver. */
 async function pendingRun(db: { query: any }, tenantId: string, conversationId: string) {
   const { rows } = await db.query(
-    "SELECT id FROM agent_runs WHERE tenant_id=$1 AND conversation_id=$2 AND provider='brain' AND status IN('QUEUED','RUNNING') ORDER BY created_at DESC LIMIT 1",
+    "SELECT id FROM agent_runs WHERE tenant_id=$1 AND conversation_id=$2 AND provider='desk-core' AND status IN('QUEUED','RUNNING') ORDER BY created_at DESC LIMIT 1",
     [tenantId, conversationId],
   );
   if (!rows[0]) throw new ApiError(409, 'Nenhuma execução pendente para esta conversa.');

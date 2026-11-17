@@ -1,9 +1,14 @@
 import { ApiError } from '@/lib/errors';
 import type { Provider, ProviderInput, ProviderTurn } from './contracts';
-import { brainConfig } from '@/server/brain/client';
+import { deskCoreConfig } from '@/server/desk-core/client';
 export function aiConfiguration() {
-  if (process.env.AI_ENGINE === 'brain')
-    return { provider: 'brain', model: 'brain', configured: brainConfig().configured, key: '' };
+  if (process.env.AI_ENGINE === 'desk-core')
+    return {
+      provider: 'desk-core',
+      model: 'desk-core',
+      configured: deskCoreConfig().configured,
+      key: '',
+    };
   const provider = process.env.AI_PROVIDER === 'gemini' ? 'gemini' : 'openai';
   const key = process.env[provider === 'openai' ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY']?.trim();
   const model =
@@ -104,7 +109,13 @@ export function createProvider(provider: string, model: string, key: string): Pr
             // Conversa só de texto: raciocínio mínimo, para responder rápido no WhatsApp.
             // Com laudo, imagem ou PDF na conversa, mantém o esforço que lê o documento com cuidado.
             ...(model.startsWith('gpt-5')
-              ? { reasoning: { effort: process.env.AI_REASONING_EFFORT || (i.messages.some((m) => m.files?.length) ? 'low' : 'minimal') } }
+              ? {
+                  reasoning: {
+                    effort:
+                      process.env.AI_REASONING_EFFORT ||
+                      (i.messages.some((m) => m.files?.length) ? 'low' : 'minimal'),
+                  },
+                }
               : {}),
           },
           i.signal,

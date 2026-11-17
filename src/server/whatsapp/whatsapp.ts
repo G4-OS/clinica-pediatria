@@ -8,26 +8,26 @@ import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import { aiConfiguration } from '../ai/providers';
 import {
-  brainClose,
-  brainGiveBack,
-  brainTakeOver,
+  deskCoreClose,
+  deskCoreGiveBack,
+  deskCoreTakeOver,
   RECEPTION_AGENT,
-  retryInBrain,
-  sendToBrain,
-} from '../brain/bridge';
-import { brain, brainEnabled } from '../brain/client';
+  retryInDeskCore,
+  sendToDeskCore,
+} from '../desk-core/bridge';
+import { deskCore, deskCoreEnabled } from '../desk-core/client';
 import { tenantRules } from '../clinic-rules';
 import { audit, managers, receptionRoles, scopeRow } from '../repository';
 import { ensureQueues } from '../sandbox';
-import { evolution, evolutionConfigured } from './evolution';
+import { evolution, evolutionConfigured, fixedInstance } from './evolution';
 
 // WhatsApp real por API não oficial (Evolution API). Caminho de uma mensagem:
 //  1. o número é conectado pela tela Integrações (QR code) e fica ligado a uma unidade;
 //  2. a Evolution chama POST /api/whatsapp/webhook?token=…; aqui só gravamos a mensagem
 //     (conversa por contato, imagem e PDF como anexos, dedupe pelo id do WhatsApp);
 //  3. o worker (whatsappTick) espera alguns segundos de silêncio, junta as mensagens seguidas
-//     e chama a IA em nome de quem conectou o número: com AI_ENGINE=brain a mensagem vai para o
-//     brain-desk (agente de recepção) e a resposta volta pelo webhook; sem ele, roda o motor local;
+//     e chama a IA em nome de quem conectou o número: com AI_ENGINE=desk-core a mensagem vai para o
+//     desk-core (agente de recepção) e a resposta volta pelo webhook; sem ele, roda o motor local;
 //  4. toda mensagem de saída da conversa (resposta da IA ou da equipe) é enviada pela Evolution.
 
 const instanceFor = (unitId: string) => 'integrar-' + unitId.slice(0, 8);
@@ -114,7 +114,20 @@ export async function whatsappConnect(ctx: Context, input: unknown) {
   const { unit_id } = z.object({ unit_id: z.uuid() }).strict().parse(input);
   assertUnit(ctx, unit_id);
   const c = await connectionOf(ctx.tenantId, unit_id);
-  const instance = c?.instance ?? instanceFor(unit_id);
+  // Servidor compartilhado: a instância é a que o operador criou para esta empresa (uma só).
+  const fixed = fixedInstance();
+  const instance = fixed ?? c?.instance ?? instanceFor(unit_id);
+  if (fixed) {
+    const [other] = await query<{ unit_id: string }>(
+      'SELECT unit_id FROM whatsapp_connections WHERE instance=$1 AND unit_id<>$2',
+      [fixed, unit_id],
+    );
+    if (other)
+      throw new ApiError(
+        409,
+        'O número de WhatsApp desta empresa já está ligado a outra unidade. Remova a conexão de lá antes.',
+      );
+  }
   const token = c?.webhook_token ?? randomBytes(24).toString('hex');
   // A conexão é gravada antes de criar a instância: os primeiros eventos da Evolution já chegam
   // com o token e precisam achar a linha (antes disso o webhook respondia 401).
@@ -123,7 +136,7 @@ export async function whatsappConnect(ctx: Context, input: unknown) {
     await tx.query(
       `INSERT INTO whatsapp_connections(tenant_id,unit_id,instance,webhook_token,requested_by,state)
        VALUES($1,$2,$3,$4,$5,'connecting')
-       ON CONFLICT(tenant_id,unit_id) DO UPDATE SET requested_by=EXCLUDED.requested_by,last_error=NULL,updated_at=now()`,
+       ON CONFLICT(tenant_id,unit_id) DO UPDATE SET instance=EXCLUDED.instance,requested_by=EXCLUDED.requested_by,last_error=NULL,updated_at=now()`,
       [ctx.tenantId, unit_id, instance, token, ctx.userId],
     );
     await audit(tx, ctx, 'whatsapp.connect_requested', 'whatsapp_connections', null, unit_id, {
@@ -131,6 +144,12 @@ export async function whatsappConnect(ctx: Context, input: unknown) {
     });
   });
   const existing = await evolution.fetch(instance).catch(() => null);
+  if (!existing && fixed)
+    // A chave da empresa não cria instância: só o operador do servidor cria.
+    throw new ApiError(
+      409,
+      `A instância "${fixed}" não foi encontrada no servidor de WhatsApp com a chave configurada. Confira EVOLUTION_INSTANCE e EVOLUTION_API_KEY com quem opera o servidor.`,
+    );
   if (!existing) await evolution.createInstance(instance, webhookUrl(token));
   else await evolution.setWebhook(instance, webhookUrl(token));
   // Pedido explícito de conexão: só aqui a clínica pede o QR à Evolution (e só se não está conectado).
@@ -462,38 +481,38 @@ export async function whatsappTick() {
       if (state && state !== c.state) await refreshState(c.id, c.instance, state);
     }
   }
-  if (brainEnabled())
-    // Execução que não chegou ao brain ou que ele não devolveu: vira falha, para ser tentada de novo.
+  if (deskCoreEnabled())
+    // Execução que não chegou ao Desk Core ou que ele não devolveu: vira falha, para ser tentada de novo.
     await query(
-      "UPDATE agent_runs SET status='FAILED',finished_at=now(),error_code=CASE WHEN status='QUEUED' THEN 'BRAIN_UNAVAILABLE' ELSE 'BRAIN_TIMEOUT' END,error_message='O brain não respondeu a tempo.' WHERE provider='brain' AND ((status='QUEUED' AND created_at<now()-interval '2 minutes') OR (status='RUNNING' AND started_at<now()-interval '5 minutes')) AND conversation_id IN (SELECT id FROM conversations WHERE channel='WHATSAPP')",
+      "UPDATE agent_runs SET status='FAILED',finished_at=now(),error_code=CASE WHEN status='QUEUED' THEN 'DESK_CORE_UNAVAILABLE' ELSE 'DESK_CORE_TIMEOUT' END,error_message='O Desk Core não respondeu a tempo.' WHERE provider='desk-core' AND ((status='QUEUED' AND created_at<now()-interval '2 minutes') OR (status='RUNNING' AND started_at<now()-interval '5 minutes')) AND conversation_id IN (SELECT id FROM conversations WHERE channel='WHATSAPP')",
     );
   await enqueueDue();
   await closeIdle();
   await deliverOutbox();
   await deliverNotifications();
-  await reportDeliveryToBrain();
+  await reportDeliveryToDeskCore();
 }
 
 /**
- * Conta ao brain o que aconteceu com cada resposta da IA (enviada, entregue, lida, falhou). O canal
- * é da clínica, então só ela sabe; o brain usa isso nas métricas e nos alertas de entrega.
+ * Conta ao Desk Core o que aconteceu com cada resposta da IA (enviada, entregue, lida, falhou). O canal
+ * é da clínica, então só ela sabe; o Desk Core usa isso nas métricas e nos alertas de entrega.
  */
-export async function reportDeliveryToBrain() {
-  if (!brainEnabled()) return;
+export async function reportDeliveryToDeskCore() {
+  if (!deskCoreEnabled()) return;
   const rows = await query(
-    `SELECT m.id,m.delivery_status,m.external_id,m.delivery_error,r.brain_message_id
+    `SELECT m.id,m.delivery_status,m.external_id,m.delivery_error,r.desk_core_message_id
      FROM messages m JOIN agent_runs r ON r.id=m.agent_run_id AND r.tenant_id=m.tenant_id
      WHERE m.direction='OUTBOUND' AND m.agent_run_id IS NOT NULL
        AND m.delivery_status IN('sent','delivered','read','failed')
-       AND m.brain_reported IS DISTINCT FROM m.delivery_status
-       AND r.provider='brain' AND r.brain_message_id IS NOT NULL
+       AND m.desk_core_reported IS DISTINCT FROM m.delivery_status
+       AND r.provider='desk-core' AND r.desk_core_message_id IS NOT NULL
        AND m.created_at > now() - interval '2 days'
      ORDER BY m.created_at LIMIT 20`,
   );
   for (const r of rows) {
     try {
-      await brain('informar_status_entrega', {
-        mensagem_id: r.brain_message_id,
+      await deskCore('informar_status_entrega', {
+        mensagem_id: r.desk_core_message_id,
         status: r.delivery_status,
         ...(r.external_id ? { id_externo: r.external_id } : {}),
         ...(r.delivery_status === 'failed'
@@ -506,11 +525,11 @@ export async function reportDeliveryToBrain() {
           : {}),
       });
     } catch (e) {
-      // Brain fora do ar: tenta na próxima volta. Outro erro (mensagem que o brain não conhece) não se repete.
+      // Desk Core fora do ar: tenta na próxima volta. Outro erro (mensagem que o Desk Core não conhece) não se repete.
       if (e instanceof ApiError && e.status === 503) return;
-      console.error('[brain] informar_status_entrega', (e as Error).message);
+      console.error('[desk-core] informar_status_entrega', (e as Error).message);
     }
-    await query('UPDATE messages SET brain_reported=$2 WHERE id=$1', [r.id, r.delivery_status]);
+    await query('UPDATE messages SET desk_core_reported=$2 WHERE id=$1', [r.id, r.delivery_status]);
   }
 }
 
@@ -559,8 +578,8 @@ async function closeIdle() {
         [c.tenant_id, c.unit_id, c.requested_by, c.id, JSON.stringify({ minutes })],
       );
     });
-    // O brain encerra a conversa dele também; uma mensagem nova abre outra dos dois lados.
-    if (closed) await brainClose(c.id, 'Sem mensagem do cliente', 'OTHER');
+    // O Desk Core encerra a conversa dele também; uma mensagem nova abre outra dos dois lados.
+    if (closed) await deskCoreClose(c.id, 'Sem mensagem do cliente', 'OTHER');
   }
 }
 
@@ -616,9 +635,9 @@ async function enqueueDue() {
         );
         runId = run.id;
       });
-      // Motor brain: a execução acontece lá; a resposta volta pelo webhook e sai pela caixa de saída.
-      if (runId && brainEnabled())
-        await dispatchToBrain(
+      // Motor desk-core: a execução acontece lá; a resposta volta pelo webhook e sai pela caixa de saída.
+      if (runId && deskCoreEnabled())
+        await dispatchToDeskCore(
           conv as { id: string; tenant_id: string; requested_by: string },
           runId,
         );
@@ -631,11 +650,11 @@ async function enqueueDue() {
 }
 
 /**
- * Entrega ao brain o que o cliente escreveu desde a última vez que o brain recebeu algo desta
+ * Entrega ao Desk Core o que o cliente escreveu desde a última vez que o Desk Core recebeu algo desta
  * conversa (mensagens seguidas vão juntas, com os anexos). Se não há nada novo, a execução anterior
- * falhou dentro do brain: pede para ele responder de novo, sem reenviar o texto.
+ * falhou dentro do Desk Core: pede para ele responder de novo, sem reenviar o texto.
  */
-async function dispatchToBrain(
+async function dispatchToDeskCore(
   conv: { id: string; tenant_id: string; requested_by: string },
   runId: string,
 ) {
@@ -646,24 +665,24 @@ async function dispatchToBrain(
   if (!row) return;
   const [last] = await query(
     `SELECT max(im.created_at) AS at FROM agent_runs r JOIN messages im ON im.id=r.input_message_id
-     WHERE r.tenant_id=$1 AND r.conversation_id=$2 AND r.provider='brain' AND r.id<>$3
-       AND (r.status<>'FAILED' OR r.error_code NOT IN('BRAIN_UNAVAILABLE','BRAIN_NO_RUN'))`,
+     WHERE r.tenant_id=$1 AND r.conversation_id=$2 AND r.provider='desk-core' AND r.id<>$3
+       AND (r.status<>'FAILED' OR r.error_code NOT IN('DESK_CORE_UNAVAILABLE','DESK_CORE_NO_RUN'))`,
     [conv.tenant_id, conv.id, runId],
   );
   const pending = await query(
     "SELECT id,content FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='INBOUND' AND ($3::timestamptz IS NULL OR created_at>$3) ORDER BY created_at,id",
     [conv.tenant_id, conv.id, last?.at ?? null],
   );
-  if (!pending.length) return retryInBrain(conv.id, runId);
+  if (!pending.length) return retryInDeskCore(conv.id, runId);
   const attachmentIds = (
     await query(
       'SELECT attachment_id FROM message_attachments WHERE tenant_id=$1 AND message_id=ANY($2::uuid[])',
       [conv.tenant_id, pending.map((p) => p.id)],
     )
   ).map((r) => r.attachment_id as string);
-  await sendToBrain(
+  await sendToDeskCore(
     { tenantId: conv.tenant_id, userId: conv.requested_by } as Context,
-    row as Parameters<typeof sendToBrain>[1],
+    row as Parameters<typeof sendToDeskCore>[1],
     runId,
     pending
       .map((p) => String(p.content || '').trim())
@@ -798,7 +817,7 @@ export async function whatsappAiControl(ctx: Context, id: string, input: unknown
     );
     return row;
   });
-  // O brain acompanha quem está com a conversa (sem derrubar a ação se ele estiver fora).
-  if (changed) await (d.ativa ? brainGiveBack(id) : brainTakeOver(id, 'Equipe'));
+  // O Desk Core acompanha quem está com a conversa (sem derrubar a ação se ele estiver fora).
+  if (changed) await (d.ativa ? deskCoreGiveBack(id) : deskCoreTakeOver(id, 'Equipe'));
   return result;
 }

@@ -11,17 +11,17 @@ import { audit, scopeRow, clinicalAccess, receptionRoles, clinicRoles } from './
 import { readLimited } from './http';
 import { aiConfiguration } from './ai/providers';
 import { conversationPlan } from './referrals';
-import { brainEnabled, brainOnline } from './brain/client';
+import { deskCoreEnabled, deskCoreOnline } from './desk-core/client';
 import {
-  brainClose,
-  brainFamilyMessage,
-  brainGiveBack,
-  brainReset,
-  brainTakeOver,
-  brainTeamMessage,
-  sendToBrain,
-  sweepStaleBrainRuns,
-} from './brain/bridge';
+  deskCoreClose,
+  deskCoreFamilyMessage,
+  deskCoreGiveBack,
+  deskCoreReset,
+  deskCoreTakeOver,
+  deskCoreTeamMessage,
+  sendToDeskCore,
+  sweepStaleDeskCoreRuns,
+} from './desk-core/bridge';
 export async function sandboxConversation(
   c: import('pg').PoolClient,
   ctx: Context,
@@ -44,8 +44,8 @@ export async function listSandbox(ctx: Context, unitId: string) {
   permit(ctx, receptionRoles);
   assertUnit(ctx, unitId);
   const config = aiConfiguration();
-  const [worker] = brainEnabled()
-    ? [{ online: await brainOnline() }]
+  const [worker] = deskCoreEnabled()
+    ? [{ online: await deskCoreOnline() }]
     : await query(
         "SELECT EXISTS(SELECT 1 FROM worker_heartbeats WHERE last_seen>now()-interval '30 seconds') AS online",
       );
@@ -104,7 +104,7 @@ export async function createSandbox(ctx: Context, input: unknown) {
   });
 }
 export async function sandboxDetail(ctx: Context, id: string) {
-  await sweepStaleBrainRuns(ctx.tenantId);
+  await sweepStaleDeskCoreRuns(ctx.tenantId);
   return transaction(async (c) => {
     const conv = await sandboxConversation(c, ctx, id);
     const { rows: messages } = await c.query(
@@ -237,8 +237,8 @@ export async function humanSandboxMessage(ctx: Context, id: string, input: unkno
     await audit(c, ctx, 'sandbox.human_message', 'conversations', id, conv.unit_id, {
       direction: d.direction,
     });
-    if (d.direction === 'OUTBOUND') await brainTeamMessage(id, d.content, ctx.name);
-    else await brainFamilyMessage(id, d.content, d.request_id);
+    if (d.direction === 'OUTBOUND') await deskCoreTeamMessage(id, d.content, ctx.name);
+    else await deskCoreFamilyMessage(id, d.content, d.request_id);
     return message;
   });
 }
@@ -262,8 +262,8 @@ export async function enqueueSandbox(ctx: Context, id: string, input: unknown) {
   if (!config.configured)
     throw new ApiError(
       503,
-      brainEnabled()
-        ? 'Configure BRAIN_API_KEY, BRAIN_TOOLS_SECRET e BRAIN_WEBHOOK_SECRET no .env (motor brain-desk).'
+      deskCoreEnabled()
+        ? 'Configure DESK_CORE_API_KEY, DESK_CORE_TOOLS_SECRET e DESK_CORE_WEBHOOK_SECRET no .env (motor Desk Core).'
         : 'Configure OPENAI_API_KEY no .env e reinicie o servidor e o worker. Para Gemini, configure também GEMINI_MODEL.',
     );
   const queued = await transaction(async (c) => {
@@ -365,8 +365,8 @@ export async function enqueueSandbox(ctx: Context, id: string, input: unknown) {
     return { run, conv, inputId, selected };
   });
   if ('idempotent' in queued) return queued;
-  if (brainEnabled()) {
-    // O brain recebe a mensagem (e os anexos) depois do commit, para enxergar a execução pendente.
+  if (deskCoreEnabled()) {
+    // O Desk Core recebe a mensagem (e os anexos) depois do commit, para enxergar a execução pendente.
     const [input] = await query('SELECT content FROM messages WHERE tenant_id=$1 AND id=$2', [
       ctx.tenantId,
       queued.inputId,
@@ -377,7 +377,7 @@ export async function enqueueSandbox(ctx: Context, id: string, input: unknown) {
         [ctx.tenantId, queued.inputId],
       )
     ).map((r) => r.attachment_id as string);
-    await sendToBrain(
+    await sendToDeskCore(
       ctx,
       queued.conv,
       queued.run.id,
@@ -427,10 +427,10 @@ export async function controlSandbox(ctx: Context, id: string, input: unknown) {
     await audit(c, ctx, 'sandbox.' + d.action, 'conversations', id, conv.unit_id);
     return row;
   }).then(async (row) => {
-    if (d.action === 'takeover') await brainTakeOver(id, ctx.name);
+    if (d.action === 'takeover') await deskCoreTakeOver(id, ctx.name);
     else {
-      await brainGiveBack(id);
-      if (d.action === 'reset') await brainReset(id);
+      await deskCoreGiveBack(id);
+      if (d.action === 'reset') await deskCoreReset(id);
     }
     return row;
   });
@@ -450,7 +450,7 @@ export async function deleteSandbox(ctx: Context, id: string) {
     await audit(c, ctx, 'sandbox.deleted', 'conversations', id, conv.unit_id);
     return { deleted: true };
   }).then(async (r) => {
-    await brainClose(id, 'Sessão excluída na Integrar.');
+    await deskCoreClose(id, 'Sessão excluída na Integrar.');
     return r;
   });
 }

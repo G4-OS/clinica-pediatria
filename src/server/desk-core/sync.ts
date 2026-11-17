@@ -2,11 +2,11 @@ import { query } from '@/lib/db';
 import { clinicRules, familyStyle } from '@/server/ai/clinic-prompt';
 import { tenantSpecialties } from '@/server/specialties';
 import { defaultSettings } from '@/server/operations-read';
-import { brainInactivity, RECEPTION_AGENT } from './bridge';
-import { brain, brainConfig, brainOnline, brainQuiet } from './client';
+import { deskCoreInactivity, RECEPTION_AGENT } from './bridge';
+import { deskCore, deskCoreConfig, deskCoreOnline, deskCoreQuiet } from './client';
 
-/** Um cenário da Integrar no formato do brain (referência externa = id daqui; o brain não duplica). */
-export function scenarioToBrain(s: any) {
+/** Um cenário da Integrar no formato do Desk Core (referência externa = id daqui; o Desk Core não duplica). */
+export function scenarioToDeskCore(s: any) {
   return {
     referencia_externa: s.id,
     titulo: s.title,
@@ -23,8 +23,8 @@ export function scenarioToBrain(s: any) {
     status: s.status,
   };
 }
-/** Um agente da Integrar no formato do brain (código = especialidade). */
-export function agentToBrain(a: any) {
+/** Um agente da Integrar no formato do Desk Core (código = especialidade). */
+export function agentToDeskCore(a: any) {
   return {
     codigo: a.specialty,
     nome: a.name,
@@ -38,7 +38,7 @@ export function agentToBrain(a: any) {
   };
 }
 // Regras do atendimento real pelo WhatsApp. No motor local elas eram somadas ao prompt quando a
-// conversa vinha do WhatsApp; no brain viram as instruções de um agente próprio.
+// conversa vinha do WhatsApp; no Desk Core viram as instruções de um agente próprio.
 const RECEPTION_RULES = `ATENDIMENTO REAL PELO WHATSAPP (estas regras PREVALECEM sobre as regras gerais da clínica quando houver conflito): esta conversa é com uma pessoa de verdade e você faz o papel da recepção. Você PODE e DEVE cadastrar o paciente, reservar horário na agenda, remarcar e cancelar, sem aprovação humana. Não use preparar_agendamento. Não transfira para a equipe por falta de cadastro, por agendamento ou por laudo: resolva. Transfira só se a pessoa pedir um humano, se for questão clínica, ou se as ferramentas não resolverem. Depois de agendar, remarcar ou cancelar, a conversa continua com você: não use HANDOFF nem diga que a equipe vai entrar em contato para confirmar esse horário. Ação feita por ferramenta não exige pessoa: use requires_human=false.
 Passos: (1) Quando a pessoa disser de quem fala ou enviar laudo/pedido com o nome, chame identificar_paciente. (2) Se não houver cadastro, peça numa única mensagem o que faltar entre: nome completo e data de nascimento do paciente, nome do responsável, e se é convênio (qual, e o número da carteirinha se tiver) ou particular. Nunca peça só a idade. O nome completo e o CPF do paciente estão no laudo: use-os e NUNCA peça o nome do paciente quando houver documento com o nome. Com os dados, chame cadastrar_paciente. Se identificar_paciente não vincular (não encontrou, ou a data de nascimento não confere) e a família confirmar os dados, chame cadastrar_paciente com eles; nunca monte plano nem busque horário sem paciente vinculado. (3) Com laudo, chame montar_plano_encaminhamento uma vez, com todos os itens do documento, mas NÃO transfira depois: continue com a IA, diga em UMA frase o que a clínica organiza e o que não oferece, e siga no mesmo turno para buscar_horarios da primeira consulta. Monte o plano no turno em que cadastrar ou identificar o paciente; se a família já está escolhendo horário, não monte plano: agende. (4) Siga as instruções acima sobre qual atendimento agendar primeiro; chame buscar_horarios e ofereça de 3 a 6 opções com dia da semana, data e hora. A busca já cobre 7 dias e avança sozinha mais 7 se não houver vaga: diga à família quando os horários forem da semana seguinte. As datas vêm sempre das ferramentas; não calcule datas de cabeça. (5) Quando a família escolher um horário que você ofereceu (veja suas mensagens anteriores: o profissional, a data e a hora estão lá), a única ação é agendar_consulta com esse profissional (o nome serve), data e hora, IMEDIATAMENTE, sem outras ferramentas antes. Depois confirme dia, hora e o nome do profissional. O profissional é avisado automaticamente. Só diga que está agendado depois de agendar_consulta devolver agendado=true. (6) Para mudar ou desmarcar, use listar_consultas e depois remarcar_consulta ou cancelar_consulta com o consulta_id; nunca agende outra no lugar.
 Você pode dizer o nome do profissional com quem agendou. Faça várias ferramentas no mesmo turno quando já tiver os dados (identificar, cadastrar, montar plano e buscar horários), para a família não esperar.
@@ -73,12 +73,15 @@ export function personaWithReception(persona: string) {
 }
 
 /** O agente de recepção do WhatsApp: as instruções da triagem da clínica mais as regras de recepção. */
-export function receptionAgentToBrain(triage?: any) {
+export function receptionAgentToDeskCore(triage?: any) {
   return {
     codigo: RECEPTION_AGENT,
     nome: 'Recepção pelo WhatsApp',
     descricao: 'Recepção da clínica no WhatsApp real: cadastra, agenda, remarca e cancela.',
-    instrucoes: [triage?.instructions || 'Acolha a família, entenda o pedido e resolva com as ferramentas.', RECEPTION_RULES].join('\n\n'),
+    instrucoes: [
+      triage?.instructions || 'Acolha a família, entenda o pedido e resolva com as ferramentas.',
+      RECEPTION_RULES,
+    ].join('\n\n'),
     ...(triage?.knowledge ? { conhecimento: triage.knowledge } : {}),
     ativo: true,
     padrao: false,
@@ -90,21 +93,22 @@ export function receptionAgentToBrain(triage?: any) {
   };
 }
 
-/** Salvou um cenário na tela: vai na hora para o brain (sem derrubar o salvamento se ele estiver fora). */
-export const pushScenarioToBrain = (s: any) => brainQuiet('salvar_cenario', scenarioToBrain(s));
-export const pushAgentToBrain = async (a: any) => {
-  const r = await brainQuiet('salvar_agente', agentToBrain(a));
+/** Salvou um cenário na tela: vai na hora para o Desk Core (sem derrubar o salvamento se ele estiver fora). */
+export const pushScenarioToDeskCore = (s: any) =>
+  deskCoreQuiet('salvar_cenario', scenarioToDeskCore(s));
+export const pushAgentToDeskCore = async (a: any) => {
+  const r = await deskCoreQuiet('salvar_agente', agentToDeskCore(a));
   // A recepção do WhatsApp herda as instruções da triagem.
-  if (a.specialty === 'triagem') await brainQuiet('salvar_agente', receptionAgentToBrain(a));
+  if (a.specialty === 'triagem') await deskCoreQuiet('salvar_agente', receptionAgentToDeskCore(a));
   return r;
 };
 
-/** Situação da ligação com o brain, para a tela de Integrações. */
-export async function brainStatus() {
-  const cfg = brainConfig();
-  const online = cfg.enabled ? await brainOnline() : false;
+/** Situação da ligação com o Desk Core, para a tela de Integrações. */
+export async function deskCoreStatus() {
+  const cfg = deskCoreConfig();
+  const online = cfg.enabled ? await deskCoreOnline() : false;
   let config: any = null;
-  if (online && cfg.configured) config = await brain('consultar_configuracao').catch(() => null);
+  if (online && cfg.configured) config = await deskCore('consultar_configuracao').catch(() => null);
   return {
     enabled: cfg.enabled,
     configured: cfg.configured,
@@ -119,12 +123,12 @@ export async function brainStatus() {
   };
 }
 
-// Leva a configuração da clínica para o brain-desk: persona com as regras da clínica, filas,
+// Leva a configuração da clínica para o desk-core: persona com as regras da clínica, filas,
 // agentes, cenários publicados, o servidor de ferramentas e o webhook. Rode depois de mudar
-// agentes/cenários (npm run brain:sync) ou quando o brain for instalado.
+// agentes/cenários (npm run desk-core:sync) ou quando o Desk Core for instalado.
 
-export async function syncTenantToBrain(tenantId: string) {
-  const cfg = brainConfig();
+export async function syncTenantToDeskCore(tenantId: string) {
+  const cfg = deskCoreConfig();
   const [tenant] = await query('SELECT name FROM tenants WHERE id=$1', [tenantId]);
   const specialties = (await tenantSpecialties(tenantId)).filter((s) => s.active);
   const persona = [
@@ -134,7 +138,7 @@ export async function syncTenantToBrain(tenantId: string) {
     familyStyle,
     `Filas humanas da clínica: recepcao (recepção e dúvidas gerais), agenda (propostas de horário e planos de encaminhamento), convenios (documentos e convênios), clinica (coordenação clínica: dúvidas clínicas, trocas de profissional), auditoria, financeiro. Na decisão use o código da fila em destination; o motivo CLINICAL_REVIEW da clínica corresponde a SPECIALIST_REVIEW aqui.`,
   ].join('\n\n');
-  await brain('atualizar_configuracao', {
+  await deskCore('atualizar_configuracao', {
     nome: tenant.name,
     persona: personaWithReception(persona),
     estilo: {
@@ -163,7 +167,7 @@ export async function syncTenantToBrain(tenantId: string) {
   const [settingsRow] = await query('SELECT value FROM clinic_settings WHERE tenant_id=$1', [
     tenantId,
   ]);
-  await brainInactivity({
+  await deskCoreInactivity({
     ...defaultSettings.ai_inactivity,
     ...(settingsRow?.value?.ai_inactivity || {}),
   });
@@ -172,11 +176,11 @@ export async function syncTenantToBrain(tenantId: string) {
     'SELECT DISTINCT ON (code) code,name FROM service_queues WHERE tenant_id=$1 AND active=true ORDER BY code,sort_order',
     [tenantId],
   );
-  for (const q of queues) await brain('salvar_fila', { codigo: q.code, nome: q.name });
-  await brain('atualizar_configuracao', {
+  for (const q of queues) await deskCore('salvar_fila', { codigo: q.code, nome: q.name });
+  await deskCore('atualizar_configuracao', {
     fila_padrao: queues.some((q) => q.code === 'recepcao') ? 'recepcao' : (queues[0]?.code ?? null),
   });
-  await brain('salvar_fila', {
+  await deskCore('salvar_fila', {
     codigo: 'atendimento',
     nome: 'Atendimento humano',
     ativa: false,
@@ -186,13 +190,13 @@ export async function syncTenantToBrain(tenantId: string) {
     "SELECT name,specialty,instructions,knowledge,enabled,confidence_threshold,use_scenarios FROM agents WHERE tenant_id=$1 AND archived_at IS NULL ORDER BY (specialty='triagem') DESC,name",
     [tenantId],
   );
-  for (const a of agents) await brain('salvar_agente', agentToBrain(a));
-  await brain(
+  for (const a of agents) await deskCore('salvar_agente', agentToDeskCore(a));
+  await deskCore(
     'salvar_agente',
-    receptionAgentToBrain(agents.find((a) => a.specialty === 'triagem' && a.enabled)),
+    receptionAgentToDeskCore(agents.find((a) => a.specialty === 'triagem' && a.enabled)),
   );
   if (!agents.some((a) => a.specialty === 'triagem'))
-    await brain('salvar_agente', {
+    await deskCore('salvar_agente', {
       codigo: 'triagem',
       nome: 'Acolhimento e triagem',
       instrucoes: 'Sem uso: a clínica não tem agente de triagem.',
@@ -203,16 +207,19 @@ export async function syncTenantToBrain(tenantId: string) {
     "SELECT id,title,situation,guidance,example,avoid,tags,triggers,agent_specialties,test_message,expected_action,expected_destination,status FROM ai_scenarios WHERE tenant_id=$1 AND status<>'ARCHIVED'",
     [tenantId],
   );
-  for (const s of scenarios) await brain('salvar_cenario', scenarioToBrain(s));
+  for (const s of scenarios) await deskCore('salvar_cenario', scenarioToDeskCore(s));
 
   const origin = (process.env.APP_ORIGIN || 'http://localhost:3005').replace(/\/$/, '');
-  await brain('salvar_servidor_ferramentas', {
+  await deskCore('salvar_servidor_ferramentas', {
     nome: 'integrar',
-    url: origin + '/api/brain/mcp',
+    url: origin + '/api/desk-core/mcp',
     segredo: cfg.toolsSecret,
   });
-  await brain('salvar_webhook', { url: origin + '/api/brain/eventos', segredo: cfg.webhookSecret });
-  const test = await brain('testar_servidor_ferramentas', { nome: 'integrar' }).catch(
+  await deskCore('salvar_webhook', {
+    url: origin + '/api/desk-core/eventos',
+    segredo: cfg.webhookSecret,
+  });
+  const test = await deskCore('testar_servidor_ferramentas', { nome: 'integrar' }).catch(
     (e: Error) => ({ ok: false, erro: e.message }),
   );
   return {

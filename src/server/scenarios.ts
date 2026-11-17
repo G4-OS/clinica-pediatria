@@ -7,7 +7,7 @@ import { audit, managers } from './repository';
 import { normalize } from './professional-profiles';
 import { createSandbox, enqueueSandbox } from './sandbox';
 import { queueCodes } from './ai/contracts';
-import { pushScenarioToBrain } from './brain/sync';
+import { pushScenarioToDeskCore } from './desk-core/sync';
 // Cenários da IA: situações recorrentes com orientação de como agir. A IA busca os publicados com consultar_cenarios;
 // cada cenário também é um teste (mensagem de teste + desfecho esperado) executado no Sandbox.
 const actions = ['ASK_USER', 'ANSWER', 'HANDOFF'] as const,
@@ -24,7 +24,7 @@ export const scenarioSchema = z
     expected_destination: z.enum(destinations).nullable().default(null),
     tags: z.array(z.string().trim().min(2).max(40)).max(12).default([]),
     agent_specialties: z.array(z.string().trim().min(2).max(40)).max(8).default([]),
-    /** Frases típicas da família ("quero trocar de terapeuta"): o brain aplica o cenário quando uma aparece na conversa. */
+    /** Frases típicas da família ("quero trocar de terapeuta"): o Desk Core aplica o cenário quando uma aparece na conversa. */
     triggers: z.array(z.string().trim().min(3).max(120)).max(30).default([]),
   })
   .strict();
@@ -202,7 +202,7 @@ export async function saveScenario(ctx: Context, id: string | null, input: unkno
     );
     return row;
   });
-  await pushScenarioToBrain(saved);
+  await pushScenarioToDeskCore(saved);
   return saved;
 }
 export async function setScenarioStatus(ctx: Context, id: string, input: unknown) {
@@ -229,7 +229,7 @@ export async function setScenarioStatus(ctx: Context, id: string, input: unknown
     });
     return row;
   });
-  await pushScenarioToBrain(row);
+  await pushScenarioToDeskCore(row);
   return row;
 }
 

@@ -2,16 +2,16 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { pool, query } from '../src/lib/db';
 import type { Context } from '../src/lib/security';
-import { brainConfig } from '../src/server/brain/client';
+import { deskCoreConfig } from '../src/server/desk-core/client';
 import { createSandbox, deleteSandbox, enqueueSandbox, sandboxDetail } from '../src/server/sandbox';
 
-// Teste real do motor brain-desk pela Integrar: abre uma sessão de Sandbox (dados fictícios),
-// manda mensagens, espera o webhook do brain fechar cada execução e apaga a sessão no fim.
-//   npm run brain:live            (precisa de: brain-desk no ar, esta aplicação no ar em APP_ORIGIN, brain:sync feito)
+// Teste real do motor Desk Core pela Integrar: abre uma sessão de Sandbox (dados fictícios),
+// manda mensagens, espera o webhook do Desk Core fechar cada execução e apaga a sessão no fim.
+//   npm run desk-core:live            (precisa de: desk-core no ar, esta aplicação no ar em APP_ORIGIN, desk-core:sync feito)
 
 async function main() {
-  if (!brainConfig().configured)
-    throw new Error('AI_ENGINE=brain e BRAIN_* precisam estar no .env.');
+  if (!deskCoreConfig().configured)
+    throw new Error('AI_ENGINE=desk-core e DESK_CORE_* precisam estar no .env.');
   const [m] = await query(
     "SELECT m.tenant_id,m.user_id,m.unit_ids,u.name FROM memberships m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE t.demo_admin_user_id IS NULL AND m.active AND m.role='ADMIN' ORDER BY m.created_at LIMIT 1",
   );
@@ -58,7 +58,7 @@ async function main() {
         await new Promise((x) => setTimeout(x, 1500));
       }
       if (['QUEUED', 'RUNNING'].includes(r?.status))
-        console.log('tempo esgotado esperando o brain');
+        console.log('tempo esgotado esperando o Desk Core');
       const d = await sandboxDetail(ctx, conv.id);
       if (d.ai_mode === 'HUMAN') break;
     }
