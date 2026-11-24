@@ -1,0 +1,16 @@
+.git
+.claude
+.env
+.env.*
+node_modules
+.next
+.next-e2e
+tests
+test-results
+playwright-report
+artifacts
+backups
+docs
+reference
+*.log
+*.tsbuildinfo
