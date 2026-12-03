@@ -23,8 +23,8 @@ async function main() {
     if (n) return null;
     const r = await provisionTenant(c, {
       name: process.env.BOOTSTRAP_CLINIC_NAME?.trim() || 'Clínica',
-      units: ['Unidade 1'],
-      admin: { name: 'Administrador', email },
+      units: ['Matriz'],
+      admin: { name: 'Administrador master', email },
     });
     await c.query(
       'UPDATE users SET password_hash=$2,must_change_password=false,password_changed_at=now() WHERE lower(email)=$1',
