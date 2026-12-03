@@ -7,6 +7,7 @@ import { Button } from '@/components/atoms/button';
 import { EditorHost, type EditorState } from '@/components/organisms/editor-host';
 import { PageFrame } from '@/components/organisms/page-frame';
 import { ArchiveButton, HistoryButton } from '@/components/organisms/record-lifecycle';
+import { KnowledgeBoard } from '@/components/organisms/knowledge-board';
 import { ScenarioBoard } from '@/components/organisms/scenario-board';
 import { useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
@@ -87,6 +88,7 @@ export function AgentsPage() {
         ))}
       </div>
 
+      {canManageClinic(role) && <KnowledgeBoard />}
       <ScenarioBoard unitId={unitId} />
       <EditorHost editor={editor} onClose={() => setEditor(null)} />
     </PageFrame>

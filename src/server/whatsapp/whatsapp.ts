@@ -17,6 +17,7 @@ import {
 } from '../desk-core/bridge';
 import { deskCore, deskCoreEnabled } from '../desk-core/client';
 import { tenantRules } from '../clinic-rules';
+import { scheduleProfessionalAgendas } from './reminders';
 import { audit, managers, receptionRoles, scopeRow } from '../repository';
 import { ensureQueues } from '../sandbox';
 import { evolution, evolutionConfigured, fixedInstance } from './evolution';
@@ -489,6 +490,9 @@ export async function whatsappTick() {
   await enqueueDue();
   await closeIdle();
   await deliverOutbox();
+  await scheduleProfessionalAgendas().catch((e) =>
+    console.error('Agenda de véspera:', e instanceof Error ? e.message : 'erro'),
+  );
   await deliverNotifications();
   await reportDeliveryToDeskCore();
 }
@@ -695,20 +699,38 @@ async function dispatchToDeskCore(
 
 /** Avisos a números fora da conversa (o WhatsApp do profissional, quando a IA agenda). */
 async function deliverNotifications() {
-  // Aviso preso por mais de 10 minutos (número desconectado) não sai atrasado.
+  // Aviso preso por mais de 10 minutos da hora de envio (número desconectado) não sai atrasado.
+  // Lembrete de véspera tem uma janela maior: vale até 3 horas depois da hora marcada.
   await query(
-    "UPDATE whatsapp_notifications SET status='failed',error='Número desconectado na hora do envio.' WHERE status='pending' AND created_at < now() - interval '10 minutes'",
+    `UPDATE whatsapp_notifications SET status='failed',error='Número desconectado na hora do envio.'
+     WHERE status='pending' AND coalesce(send_after,created_at) <
+       now() - CASE WHEN send_after IS NULL THEN interval '10 minutes' ELSE interval '3 hours' END`,
   );
   const rows = await query(
     `UPDATE whatsapp_notifications n SET status='sending'
      FROM whatsapp_connections w
      WHERE n.id IN (SELECT n2.id FROM whatsapp_notifications n2
          JOIN whatsapp_connections w2 ON w2.tenant_id=n2.tenant_id AND w2.unit_id=n2.unit_id AND w2.state='open'
-         WHERE n2.status='pending' ORDER BY n2.created_at LIMIT 10 FOR UPDATE OF n2 SKIP LOCKED)
+         WHERE n2.status='pending' AND (n2.send_after IS NULL OR n2.send_after<=now())
+         ORDER BY coalesce(n2.send_after,n2.created_at) LIMIT 10 FOR UPDATE OF n2 SKIP LOCKED)
        AND w.tenant_id=n.tenant_id AND w.unit_id=n.unit_id
-     RETURNING n.id,n.to_phone,n.content,w.instance`,
+     RETURNING n.id,n.to_phone,n.content,n.kind,n.appointment_id,n.reminder_for,w.instance`,
   );
   for (const r of rows) {
+    // Lembrete: só sai se a consulta continua marcada para o mesmo horário.
+    if (r.kind === 'REMINDER') {
+      const [a] = await query(
+        "SELECT 1 FROM appointments WHERE id=$1 AND status='SCHEDULED' AND starts_at=$2",
+        [r.appointment_id, r.reminder_for],
+      );
+      if (!a) {
+        await query(
+          "UPDATE whatsapp_notifications SET status='cancelled',error='Consulta remarcada ou cancelada antes do lembrete.' WHERE id=$1",
+          [r.id],
+        );
+        continue;
+      }
+    }
     try {
       await evolution.sendText(r.instance, r.to_phone, r.content);
       await query(

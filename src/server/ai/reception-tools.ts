@@ -92,16 +92,33 @@ export const receptionToolSpecs: ToolSpec[] = [
     },
   },
   {
+    name: 'listar_profissionais',
+    description:
+      'Lista os profissionais ativos da unidade (nome, especialidade e id), de uma especialidade ou de todas. Use quando a família disser que tem preferência por um profissional, para achar o nome certo, ou quando perguntar quem atende.',
+    schema: {
+      type: 'object',
+      properties: {
+        especialidade: {
+          type: ['string', 'null'],
+          description: 'Código da especialidade da clínica, ou null para todas.',
+        },
+      },
+      required: ['especialidade'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'buscar_horarios',
     description:
-      'Procura horários livres de uma especialidade nos próximos 7 dias; se não houver nenhum, procura sozinha nos 7 dias seguintes (até 4 semanas). Devolve poucos horários por dia para oferecer à família. Não reserva nada.',
+      'Procura horários livres de uma especialidade nos próximos 7 dias; se não houver nenhum, procura sozinha nos 7 dias seguintes (até 4 semanas). Devolve poucos horários por dia para oferecer à família. Com profissional_id, mostra só a agenda daquele profissional (a de preferência da família). Não reserva nada.',
     schema: {
       type: 'object',
       properties: {
         especialidade: { type: 'string', description: 'Código da especialidade da clínica.' },
         profissional_id: {
           type: ['string', 'null'],
-          description: 'Limita a um profissional já retornado por uma ferramenta.',
+          description:
+            'Id ou nome do profissional de preferência da família: mostra só a agenda dele. null = todos da especialidade.',
         },
         duracao,
         a_partir_de: {
@@ -177,6 +194,32 @@ export const receptionToolSpecs: ToolSpec[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'avisar_paciente',
+    description:
+      'Envia ao WhatsApp do cadastro do paciente (o do responsável) a confirmação por escrito de uma consulta: paciente, profissional, dia e hora. O texto é montado pela clínica a partir da agenda. Use logo depois de agendar_consulta ou remarcar_consulta devolver sucesso, com o consulta_id.',
+    schema: {
+      type: 'object',
+      properties: {
+        consulta_id: { type: 'string', description: 'Id devolvido por agendar_consulta ou listar_consultas.' },
+      },
+      required: ['consulta_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'programar_lembrete',
+    description:
+      'Programa um lembrete da consulta para a véspera, às 10h, no WhatsApp do cadastro do paciente. Se a consulta for remarcada ou cancelada, o lembrete antigo não é enviado. Só use quando a família aceitar ("Quer que eu te avise um dia antes?") ou pedir para ser lembrada.',
+    schema: {
+      type: 'object',
+      properties: {
+        consulta_id: { type: 'string', description: 'Id devolvido por agendar_consulta ou listar_consultas.' },
+      },
+      required: ['consulta_id'],
+      additionalProperties: false,
+    },
+  },
 ];
 export const receptionToolNames = new Set(receptionToolSpecs.map((t) => t.name));
 
@@ -229,6 +272,13 @@ async function notifyProfessional(
   );
   return 'enviado_ao_profissional';
 }
+/** Telefone de WhatsApp com DDI (assume Brasil sem DDI). Vazio se não der para enviar. */
+function whatsappNumber(raw: string | null | undefined) {
+  let to = digits(raw);
+  if (to.length === 10 || to.length === 11) to = '55' + to;
+  return to.length >= 12 && !/^0+$/.test(to.slice(2)) ? to : '';
+}
+
 /** Profissional ativo da unidade pelo id ou pelo nome (a IA nem sempre guarda o id entre turnos). */
 async function resolveProfessional(scope: ToolScope, ref: string) {
   const rows = await query(
@@ -442,10 +492,14 @@ export async function executeReceptionTool(scope: ToolScope, name: string, input
       })
       .strict()
       .parse(input);
-    await assertSpecialties(scope.tenantId, [d.especialidade]);
-    const only = d.profissional_id
-      ? (await resolveProfessional(scope, d.profissional_id))?.id
+    // Profissional de preferência: a agenda é a dele, na especialidade dele (a família pode ter dito
+    // "a Dra. Fulana" sem saber a especialidade certa).
+    const preferred = d.profissional_id
+      ? await resolveProfessional(scope, d.profissional_id)
       : null;
+    if (preferred) d.especialidade = preferred.specialty;
+    await assertSpecialties(scope.tenantId, [d.especialidade]);
+    const only = preferred?.id ?? null;
     const today = localDate(new Date(), tz);
     let from = d.a_partir_de && d.a_partir_de > today ? d.a_partir_de : today;
     const patient = scope.patientId ? await patientOf(scope) : null;
@@ -509,10 +563,145 @@ export async function executeReceptionTool(scope: ToolScope, name: string, input
             'Ofereça à família de 3 a 6 opções (dia da semana, data e hora). Quando ela escolher, chame agendar_consulta.',
         };
     }
+    if (preferred)
+      return {
+        dias: [],
+        profissional: preferred.name,
+        observacao: `${preferred.name} não tem horário livre nas próximas 4 semanas.`,
+        proximo_passo:
+          'Diga isso à família e pergunte se quer horários com outro profissional da mesma especialidade (buscar_horarios sem profissional_id) ou se prefere que a equipe da agenda veja um encaixe (fila agenda).',
+      };
     return {
       dias: [],
       observacao:
         'Sem horário livre nas próximas 4 semanas para esta especialidade. Encaminhe para a fila agenda.',
+    };
+  }
+
+  if (name === 'listar_profissionais') {
+    const d = z
+      .object({ especialidade: specialtyCode.nullable() })
+      .strict()
+      .parse(input);
+    const rows = await query(
+      'SELECT id,name,specialty FROM professionals WHERE tenant_id=$1 AND unit_id=$2 AND active=true AND ($3::text IS NULL OR specialty=$3) ORDER BY name LIMIT 60',
+      [scope.tenantId, scope.unitId, d.especialidade],
+    );
+    const names = new Map(
+      (await tenantSpecialties(scope.tenantId)).map((s) => [s.code, s.name] as const),
+    );
+    for (const p of rows) scope.knownProfessionalIds.add(p.id);
+    return {
+      profissionais: rows.map((p) => ({
+        id: p.id,
+        nome: p.name,
+        especialidade: p.specialty,
+        especialidade_nome: names.get(p.specialty) ?? p.specialty,
+      })),
+      proximo_passo: rows.length
+        ? 'Se a família escolheu um destes, chame buscar_horarios com profissional_id para mostrar a agenda dele.'
+        : 'Nenhum profissional ativo nessa especialidade nesta unidade.',
+    };
+  }
+
+  if (name === 'programar_lembrete') {
+    const d = z.object({ consulta_id: z.uuid() }).strict().parse(input);
+    const patient = await patientOf(scope);
+    const [a] = await query(
+      "SELECT a.id,a.starts_at,p.name AS prof_name FROM appointments a JOIN professionals p ON p.id=a.professional_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.id=$2 AND a.patient_id=$3 AND a.status='SCHEDULED' AND a.starts_at>now()",
+      [scope.tenantId, d.consulta_id, patient.id],
+    );
+    if (!a)
+      throw new ApiError(
+        422,
+        'Consulta não encontrada entre as próximas deste paciente. Use listar_consultas.',
+      );
+    const to = whatsappNumber(patient.phone);
+    if (!to)
+      return {
+        programado: false,
+        motivo: 'O cadastro do paciente não tem um WhatsApp válido.',
+      };
+    const data = localDate(a.starts_at, tz);
+    const hora = localTime(a.starts_at, tz);
+    const sendAt = zonedInstant(addDaysTo(data, -1), '10:00', tz);
+    if (sendAt.getTime() <= Date.now())
+      return {
+        programado: false,
+        motivo:
+          'A consulta é amanhã ou hoje: a hora do lembrete de véspera (10h do dia anterior) já passou. A confirmação por escrito já serve de lembrete.',
+      };
+    const [already] = await query(
+      "SELECT 1 FROM whatsapp_notifications WHERE tenant_id=$1 AND appointment_id=$2 AND kind='REMINDER' AND reminder_for=$3 AND status IN('pending','sending','sent')",
+      [scope.tenantId, a.id, a.starts_at],
+    );
+    const quando = `${dias[weekdayOf(data)]}, ${brDate(data)} às ${hora}`;
+    const envio = `${dias[weekdayOf(addDaysTo(data, -1))]}, ${brDate(addDaysTo(data, -1))} às 10:00`;
+    if (already) return { programado: true, ja_programado: true, envio };
+    const [tenant] = await query('SELECT name FROM tenants WHERE id=$1', [scope.tenantId]);
+    const first = String(patient.guardian || '').trim().split(/\s+/)[0];
+    await query(
+      `INSERT INTO whatsapp_notifications(tenant_id,unit_id,to_phone,to_name,content,kind,appointment_id,send_after,reminder_for)
+       VALUES($1,$2,$3,$4,$5,'REMINDER',$6,$7,$8)`,
+      [
+        scope.tenantId,
+        scope.unitId,
+        to,
+        patient.guardian || patient.name,
+        `Olá${first ? ', ' + first : ''}! Passando para lembrar: amanhã tem consulta na ${tenant?.name || 'clínica'}.\n\n• Paciente: ${patient.name}\n• Profissional: ${a.prof_name}\n• Quando: ${quando}\n\nSe precisar remarcar ou cancelar, é só responder esta mensagem.`,
+        a.id,
+        sendAt.toISOString(),
+        a.starts_at,
+      ],
+    );
+    return { programado: true, envio, consulta: quando, profissional: a.prof_name };
+  }
+
+  if (name === 'avisar_paciente') {
+    const d = z.object({ consulta_id: z.uuid() }).strict().parse(input);
+    const patient = await patientOf(scope);
+    const [a] = await query(
+      "SELECT a.id,a.starts_at,a.ends_at,p.name AS prof_name FROM appointments a JOIN professionals p ON p.id=a.professional_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.id=$2 AND a.patient_id=$3 AND a.status='SCHEDULED' AND a.starts_at>now()",
+      [scope.tenantId, d.consulta_id, patient.id],
+    );
+    if (!a)
+      throw new ApiError(
+        422,
+        'Consulta não encontrada entre as próximas deste paciente. Use listar_consultas.',
+      );
+    const to = whatsappNumber(patient.phone);
+    if (!to)
+      return {
+        enviado: false,
+        motivo: 'O cadastro do paciente não tem um WhatsApp válido.',
+        proximo_passo: 'Confirme o dia e a hora por aqui mesmo, na resposta.',
+      };
+    const data = localDate(a.starts_at, tz);
+    const quando = `${dias[weekdayOf(data)]}, ${brDate(data)} às ${localTime(a.starts_at, tz)}`;
+    // Mesma consulta, mesmo horário, já avisada: não manda de novo.
+    const [sent] = await query(
+      "SELECT 1 FROM whatsapp_notifications WHERE tenant_id=$1 AND appointment_id=$2 AND to_phone=$3 AND kind<>'REMINDER' AND content LIKE '%' || $4 || '%' AND status<>'failed'",
+      [scope.tenantId, a.id, to, quando],
+    );
+    if (sent) return { enviado: true, ja_avisado: true, quando };
+    const [tenant] = await query('SELECT name FROM tenants WHERE id=$1', [scope.tenantId]);
+    const first = String(patient.guardian || '').trim().split(/\s+/)[0];
+    await query(
+      'INSERT INTO whatsapp_notifications(tenant_id,unit_id,to_phone,to_name,content,appointment_id) VALUES($1,$2,$3,$4,$5,$6)',
+      [
+        scope.tenantId,
+        scope.unitId,
+        to,
+        patient.guardian || patient.name,
+        `Olá${first ? ', ' + first : ''}! Consulta confirmada na ${tenant?.name || 'clínica'}:\n\n• Paciente: ${patient.name}\n• Profissional: ${a.prof_name}\n• Quando: ${quando}\n\nSe precisar remarcar ou cancelar, é só responder esta mensagem.`,
+        a.id,
+      ],
+    );
+    return {
+      enviado: true,
+      para: 'WhatsApp do cadastro (final ' + to.slice(-4) + ')',
+      quando,
+      profissional: a.prof_name,
     };
   }
 
@@ -589,7 +778,7 @@ export async function executeReceptionTool(scope: ToolScope, name: string, input
       ocorrencias: rows.length,
       aviso_ao_profissional: aviso,
       proximo_passo:
-        'Confirme à família o dia, a hora e o nome do profissional. A reserva já está feita.',
+        'A reserva já está feita. Chame avisar_paciente com este consulta_id, confirme à família o dia, a hora e o nome do profissional e pergunte se ela quer ser avisada um dia antes (só então use programar_lembrete).',
     };
   }
 
@@ -669,10 +858,13 @@ export async function executeReceptionTool(scope: ToolScope, name: string, input
     );
     return {
       remarcada: true,
+      consulta_id: a.id,
       de: antes,
       para: depois,
       profissional: prof.name,
       aviso_ao_profissional: aviso,
+      proximo_passo:
+        'Chame avisar_paciente com este consulta_id (a nova data por escrito) e confirme à família; se ela tinha pedido lembrete, chame programar_lembrete para a nova data.',
     };
   }
   throw new ApiError(422, 'Ferramenta indisponível.');
