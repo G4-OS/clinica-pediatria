@@ -12,6 +12,10 @@ if (migrate.status !== 0) {
   process.exit(1);
 }
 
+// Usuário base de um ambiente novo (só age com banco vazio e BOOTSTRAP_ADMIN_* definidos).
+// Se falhar, o site sobe mesmo assim: dá para entrar pelo cadastro inicial.
+spawnSync(bin('tsx'), ['scripts/bootstrap-admin.ts'], { stdio: 'inherit' });
+
 let stopping = false;
 const site = spawn(bin('next'), ['start', '-H', '0.0.0.0', '-p', port], { stdio: 'inherit' });
 site.on('exit', (code) => {
