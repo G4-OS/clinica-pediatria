@@ -9,15 +9,15 @@ export const maxDuration = 120;
 // Base de conhecimento da clínica no Desk Core: listar, enviar (texto ou PDF) e remover documentos.
 export const GET = route(async (_req, ctx) => {
   permit(ctx, managers);
-  return listKnowledge();
+  return listKnowledge(ctx.tenantId);
 });
 
 export const POST = writeRoute(async (req, ctx) => {
   permit(ctx, managers);
-  return ingestKnowledge(await req.json());
+  return ingestKnowledge(ctx.tenantId, await req.json());
 });
 
 export const DELETE = writeRoute(async (req, ctx) => {
   permit(ctx, managers);
-  return removeKnowledge(new URL(req.url).searchParams.get('origem') || '');
+  return removeKnowledge(ctx.tenantId, new URL(req.url).searchParams.get('origem') || '');
 });

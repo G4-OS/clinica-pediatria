@@ -46,7 +46,13 @@ const modalities: [string, string, typeof Home][] = [
   ['ONLINE', 'Online', Video],
 ];
 
-export function ProfessionalProfile({ professionalId }: { professionalId: string }) {
+export function ProfessionalProfile({
+  professionalId,
+  readOnly = false,
+}: {
+  professionalId: string;
+  readOnly?: boolean;
+}) {
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(''),
     [editing, setEditing] = useState(false);
@@ -74,7 +80,7 @@ export function ProfessionalProfile({ professionalId }: { professionalId: string
         Carregando perfil…
       </div>
     );
-  if (editing)
+  if (editing && !readOnly)
     return (
       <ProfileForm
         data={data}
@@ -100,7 +106,7 @@ export function ProfessionalProfile({ professionalId }: { professionalId: string
             certo.
           </small>
         </div>
-        {data.canEdit && (
+        {data.canEdit && !readOnly && (
           <Button variant="secondary" onClick={() => setEditing(true)}>
             <Pencil size={15} />
             {empty ? 'Preencher perfil' : 'Editar perfil'}

@@ -1,3 +1,5 @@
+import { assertModuleAccess } from '@/lib/account-permissions';
+import { assertClinicScope } from '@/lib/request-permissions';
 import { registryText } from '@/lib/schemas';
 import type { PoolClient } from 'pg';
 import { readSheet } from 'read-excel-file/node';
@@ -111,6 +113,11 @@ const MAX_ROWS = 2000;
 export async function importTemplate(ctx: Context, kind: string) {
   permit(ctx, managers);
   const k = kindSchema.parse(kind);
+  assertModuleAccess(
+    ctx,
+    [k === 'insurers' ? 'configuracoes' : k === 'patients' ? 'pacientes' : 'profissionais'],
+    false,
+  );
   const cols = columns[k];
   const header = cols.map((c) => ({
     value: c.label + (c.required ? ' *' : ''),
@@ -458,6 +465,12 @@ export async function runImport(
 ): Promise<ImportResult> {
   permit(ctx, managers);
   const k = kindSchema.parse(kind);
+  assertModuleAccess(
+    ctx,
+    [k === 'insurers' ? 'configuracoes' : k === 'patients' ? 'pacientes' : 'profissionais'],
+    true,
+  );
+  if (k === 'insurers' && commit) assertClinicScope(ctx);
   let sheet: unknown[][];
   try {
     sheet = (await readSheet(file, 'Dados').catch(() => readSheet(file))) as unknown[][];

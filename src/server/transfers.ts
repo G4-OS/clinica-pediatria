@@ -62,8 +62,8 @@ export async function transferConversation(ctx: Context, id: string, input: unkn
     });
     after = () =>
       d.status === 'DONE'
-        ? deskCoreClose(id, d.reason)
-        : deskCoreTransfer(id, queue.code, d.reason);
+        ? deskCoreClose(ctx.tenantId, id, d.reason)
+        : deskCoreTransfer(ctx.tenantId, id, queue.code, d.reason);
     return row;
   });
   if (after) await after();

@@ -1,4 +1,5 @@
 'use client';
+import { useSectionWrite } from '../templates/workspace-context';
 import { useEffect, useState } from 'react';
 import { api, fetchAll } from '@/lib/client';
 import { labels, specialtyOptions, specialtyCode } from '@/lib/schemas';
@@ -14,6 +15,7 @@ export function Availability({
   unitId: string;
   onBook: (preset?: Record<string, any>) => void;
 }) {
+  const canWrite = useSectionWrite('agenda');
   const [specialty, setSpecialty] = useState('fono'),
     [date, setDate] = useState(new Date(Date.now() + 86400000).toLocaleDateString('sv-SE')),
     [duration, setDuration] = useState('60'),
@@ -229,7 +231,7 @@ export function Availability({
                   {p.slots.map((s: { time: string; available: boolean }) => (
                     <button
                       key={s.time}
-                      disabled={!s.available}
+                      disabled={!canWrite || !s.available}
                       className={'slot ' + (s.available ? 'free' : 'occupied')}
                       onClick={() =>
                         book({
@@ -246,7 +248,7 @@ export function Availability({
                 </div>
                 <Button
                   variant="secondary"
-                  disabled={!p.slots.some((s: any) => s.available)}
+                  disabled={!canWrite || !p.slots.some((s: any) => s.available)}
                   onClick={() => {
                     const slot = p.slots.find((s: any) => s.available);
                     book({

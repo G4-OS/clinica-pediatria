@@ -1,4 +1,5 @@
 'use client';
+import { useSectionWrite } from '../templates/workspace-context';
 import { viewTimezone } from '@/lib/view-timezone';
 import { useState } from 'react';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ export function PatientOperations({
   tab: string;
   onSaved: () => Promise<void>;
 }) {
+  const canWrite = useSectionWrite('pacientes');
   const [adding, setAdding] = useState(false),
     [progress, setProgress] = useState<Entity | null>(null),
     [month, setMonth] = useState(
@@ -191,6 +193,7 @@ export function PatientOperations({
         <div className="actions between">
           <h3>Processos de avaliação</h3>
           <Button
+            disabled={!canWrite}
             onClick={() => {
               setAdding(!adding);
               setProgress(null);
@@ -252,6 +255,7 @@ export function PatientOperations({
             />
             {a.status === 'IN_PROGRESS' && (
               <Button
+                disabled={!canWrite}
                 variant="secondary"
                 onClick={() => {
                   setProgress(a);

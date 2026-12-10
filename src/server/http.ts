@@ -1,3 +1,9 @@
+import { assertModuleAccess } from '@/lib/account-permissions';
+import {
+  documentSection,
+  canAccessProfessionalFinance,
+  canReadModule,
+} from '@/lib/request-permissions';
 import { capacityConflict } from '@/lib/session-capacity';
 import {
   clock,
@@ -69,6 +75,9 @@ export async function uploadDocument(req: NextRequest, ctx: Context) {
     patientId = form.get('patient_id')?.toString() || null,
     unitId = uuid.parse(form.get('unit_id'));
   assertUnit(ctx, unitId);
+  assertModuleAccess(ctx, [documentSection(patientId, professionalId)], true);
+  if (professionalId && documentKind !== 'CERTIFICATE' && !canAccessProfessionalFinance(ctx, true))
+    throw new ApiError(403, 'Acesso a documentos financeiros não liberado.');
   if (!(file instanceof File) || file.size > megabytes(upload_max_mb) || file.size < 5)
     throw new ApiError(422, `Escolha um PDF de até ${upload_max_mb} MB.`);
   const content = Buffer.from(await file.arrayBuffer());
@@ -116,6 +125,13 @@ export async function downloadDocument(ctx: Context, id: string) {
   uuid.parse(id);
   return transaction(async (c) => {
     const d = await scopeRow(c, ctx, 'documents', id);
+    assertModuleAccess(ctx, [documentSection(d.patient_id, d.professional_id)], false);
+    if (
+      d.professional_id &&
+      d.document_kind !== 'CERTIFICATE' &&
+      !canAccessProfessionalFinance(ctx)
+    )
+      throw new ApiError(403, 'Acesso a documentos financeiros não liberado.');
     if (d.deleted_at) throw new ApiError(404, 'Documento removido.');
     if (ctx.modules && !ctx.modules.includes(d.patient_id ? 'pacientes' : 'profissionais'))
       throw new ApiError(403, 'Acesso a este documento não liberado.');
@@ -154,8 +170,8 @@ export async function appMeta(ctx: Context) {
     })),
     specialties: await tenantSpecialties(ctx.tenantId),
     sessionMethod: session?.method || 'PASSWORD',
-    clinical: clinicRoles.includes(ctx.role),
-    financial: financeRoles.includes(ctx.role),
+    clinical: clinicRoles.includes(ctx.role) && canReadModule(ctx, 'pacientes'),
+    financial: financeRoles.includes(ctx.role) && canAccessProfessionalFinance(ctx),
   };
 }
 export async function availability(ctx: Context, params: URLSearchParams) {

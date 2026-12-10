@@ -13,7 +13,7 @@ import { AppointmentDetail } from '@/components/organisms/appointment-detail';
 import { EditorHost, type EditorState } from '@/components/organisms/editor-host';
 import { PageFrame } from '@/components/organisms/page-frame';
 import { RecordsTable } from '@/components/organisms/records-table';
-import { useWorkspaceContext } from '@/components/templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
 
 // Agenda da unidade em lista, dia, semana ou mês, além de faltas, reposições e lista de espera.
@@ -75,6 +75,7 @@ const columns: Column[] = [
 
 export function AgendaPage() {
   const { unitId, role, lookups, lookupsReady, revision, notifyChange } = useWorkspaceContext();
+  const canWrite = useSectionWrite('agenda');
   const [view, setView] = useState<View>('list');
   const [status, setStatus] = useState('ALL');
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -108,6 +109,7 @@ export function AgendaPage() {
       error={appointments.error}
       onRetry={appointments.reload}
       actions={
+        canWrite &&
         canOperateFrontDesk(role) && (
           <Button disabled={!lookupsReady || appointments.loading} onClick={() => book()}>
             <Plus size={17} />

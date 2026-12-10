@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { pool, query } from '../src/lib/db';
 import type { Context } from '../src/lib/security';
+import { deskCoreTenantId } from '../src/server/desk-core/tenant';
 import { deskCoreConfig } from '../src/server/desk-core/client';
 import { createSandbox, deleteSandbox, enqueueSandbox, sandboxDetail } from '../src/server/sandbox';
 
@@ -13,7 +14,8 @@ async function main() {
   if (!deskCoreConfig().configured)
     throw new Error('AI_ENGINE=desk-core e DESK_CORE_* precisam estar no .env.');
   const [m] = await query(
-    "SELECT m.tenant_id,m.user_id,m.unit_ids,u.name FROM memberships m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE t.demo_admin_user_id IS NULL AND m.active AND m.role='ADMIN' ORDER BY m.created_at LIMIT 1",
+    "SELECT m.tenant_id,m.user_id,m.unit_ids,u.name FROM memberships m JOIN users u ON u.id=m.user_id JOIN tenants t ON t.id=m.tenant_id WHERE t.id=$1 AND m.active AND m.role='ADMIN' AND m.module_permissions IS NULL ORDER BY m.created_at LIMIT 1",
+    [await deskCoreTenantId()],
   );
   if (!m) throw new Error('Nenhuma direção ativa na clínica.');
   const ctx: Context = {

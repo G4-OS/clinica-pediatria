@@ -1,4 +1,5 @@
 'use client';
+import { useSectionWrite } from '../templates/workspace-context';
 import { useClinicRules } from '@/hooks/use-clinic-rules';
 import { useEffect, useState } from 'react';
 import { RecordActions, RemoveDocumentButton } from './record-lifecycle';
@@ -28,6 +29,7 @@ export function PatientRecord({
   onEdit: () => void;
   onChanged: () => void;
 }) {
+  const canWrite = useSectionWrite('pacientes');
   const { upload_max_mb } = useClinicRules();
   const [record, setRecord] = useState<Entity | null>(null),
     [tab, setTab] = useState('history'),
@@ -81,13 +83,14 @@ export function PatientRecord({
         </div>
         <div className="record-header-actions">
           {record && record.active === false && <Badge value="neutral" label="Com alta" />}
-          <Button variant="secondary" onClick={onEdit}>
+          <Button disabled={!canWrite} variant="secondary" onClick={onEdit}>
             Editar cadastro
           </Button>
           {record && (
             <RecordActions
               resource="patients"
               entity={record}
+              readOnly={!canWrite}
               role={role}
               units={units}
               onChanged={() => {
@@ -196,6 +199,7 @@ export function PatientRecord({
           <>
             <div className="actions">
               <Button
+                disabled={!canWrite}
                 onClick={() => {
                   setAdding(!adding);
                   setModel(null);
@@ -204,6 +208,7 @@ export function PatientRecord({
                 Novo registro clínico
               </Button>
               <Button
+                disabled={!canWrite}
                 variant="secondary"
                 onClick={async () => {
                   try {
@@ -331,7 +336,7 @@ export function PatientRecord({
                 type="file"
                 className="input"
                 accept="application/pdf"
-                disabled={uploading}
+                disabled={uploading || !canWrite}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void upload(f);
@@ -348,7 +353,7 @@ export function PatientRecord({
                 <a className="button secondary" href={'/api/documents/' + d.id}>
                   Baixar PDF
                 </a>
-                {['ADMIN', 'MANAGEMENT'].includes(role) && (
+                {canWrite && ['ADMIN', 'MANAGEMENT'].includes(role) && (
                   <RemoveDocumentButton doc={d} onDone={() => void load()} />
                 )}
               </div>

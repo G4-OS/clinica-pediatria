@@ -47,7 +47,8 @@ export function ProfessionalsPage() {
       error={professionals.error}
       onRetry={professionals.reload}
       actions={
-        canManageClinic(role) && (
+        canManageClinic(role) &&
+        (!meta.user.modulePermissions || meta.user.modulePermissions.profissionais === 'write') && (
           <Button
             disabled={!lookupsReady || professionals.loading}
             onClick={() => setEditor({ resource: 'professionals' })}

@@ -9,5 +9,5 @@ export const maxDuration = 60;
 export const POST = writeRoute(async (req, ctx) => {
   permit(ctx, managers);
   const { pergunta } = await req.json();
-  return askKnowledge(String(pergunta || ''));
+  return askKnowledge(ctx.tenantId, String(pergunta || ''));
 });

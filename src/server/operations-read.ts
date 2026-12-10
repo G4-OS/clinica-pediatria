@@ -1,3 +1,4 @@
+import { canReadModule, requestKindSections } from '@/lib/request-permissions';
 import { unitTimezone } from './clinic-rules';
 import { localDate } from '@/lib/timezone';
 import { resolveRules } from '@/lib/clinic-rules';
@@ -154,10 +155,18 @@ export async function billing(ctx: Context, unit: string) {
 export async function operationRequests(ctx: Context, unit: string) {
   permit(ctx, [...receptionRoles, 'AUDIT', 'FINANCE']);
   assertUnit(ctx, unit);
+  const visibleKinds = ['TOKEN', 'SIGNATURE', 'EVOLUTION', 'REMINDER', 'WAITLIST', 'PAYOUT'].filter(
+    (kind) => requestKindSections(kind).some((section) => canReadModule(ctx, section)),
+  );
   return {
     data: await query(
-      `SELECT r.*,p.name AS patient_name,pr.name AS professional_name FROM operation_requests r LEFT JOIN appointments a ON a.id=r.appointment_id AND a.tenant_id=r.tenant_id LEFT JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id LEFT JOIN professionals pr ON pr.id=r.professional_id AND pr.tenant_id=r.tenant_id WHERE r.tenant_id=$1 AND r.unit_id=$2 AND (r.kind<>'PAYOUT' OR $3::boolean) ORDER BY r.created_at DESC LIMIT 300`,
-      [ctx.tenantId, unit, financeRoles.includes(ctx.role)],
+      `SELECT r.*,p.name AS patient_name,pr.name AS professional_name FROM operation_requests r LEFT JOIN appointments a ON a.id=r.appointment_id AND a.tenant_id=r.tenant_id LEFT JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id LEFT JOIN professionals pr ON pr.id=r.professional_id AND pr.tenant_id=r.tenant_id WHERE r.tenant_id=$1 AND r.unit_id=$2 AND (r.kind<>'PAYOUT' OR $3::boolean) AND ($4::text[] IS NULL OR r.kind=ANY($4)) ORDER BY r.created_at DESC LIMIT 300`,
+      [
+        ctx.tenantId,
+        unit,
+        financeRoles.includes(ctx.role),
+        ctx.modulePermissions ? visibleKinds : null,
+      ],
     ),
   };
 }
@@ -276,11 +285,17 @@ export async function navigationCounts(ctx: Context, unit: string) {
   );
   let guias = 0,
     faturamento = 0;
-  if ([...receptionRoles, 'AUDIT'].includes(ctx.role))
+  if (canReadModule(ctx, 'guias') && [...receptionRoles, 'AUDIT'].includes(ctx.role))
     guias = (await guides(ctx, unit)).pending.length;
-  if ([...auditRoles, 'FINANCE'].includes(ctx.role)) {
+  if (canReadModule(ctx, 'auditoria') && [...auditRoles, 'FINANCE'].includes(ctx.role)) {
     const b = await billing(ctx, unit);
     faturamento = b.ready.length + b.pending.length + b.returned.length;
   }
-  return { ...r, guias, faturamento, encaminhamentos: await referralCount(ctx, unit) };
+  return {
+    atendimento: canReadModule(ctx, 'atendimento') ? r.atendimento : 0,
+    repasses: canReadModule(ctx, 'repasses') ? r.repasses : 0,
+    guias,
+    faturamento,
+    encaminhamentos: canReadModule(ctx, 'encaminhamentos') ? await referralCount(ctx, unit) : 0,
+  };
 }

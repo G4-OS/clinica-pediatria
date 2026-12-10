@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { canReadModule, restrictProfessionalFields } from '@/lib/request-permissions';
 import { query } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { assertUnit, permit, type Context, type Role } from '@/lib/security';
@@ -242,7 +243,8 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
     values,
   );
   const columns =
-    resource === 'professionals' && ['RECEPTION', 'CLINICIAN', 'AUDIT'].includes(ctx.role)
+    resource === 'professionals' &&
+    (['RECEPTION', 'CLINICIAN', 'AUDIT'].includes(ctx.role) || !canReadModule(ctx, 'profissionais'))
       ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version'
       : resource === 'professionals' && ctx.role === 'FINANCE'
         ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version,x.hourly_rate,x.metadata'
@@ -276,7 +278,11 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
     `SELECT ${columns}${extras} FROM ${table} x${join} WHERE ${where} ORDER BY ${sort} LIMIT $${values.length - 1} OFFSET $${values.length}`,
     values,
   );
-  if (resource === 'appointments' && !clinicRoles.includes(ctx.role))
+  if (
+    resource === 'appointments' &&
+    (!clinicRoles.includes(ctx.role) || !canReadModule(ctx, 'pacientes'))
+  )
     for (const row of data) delete row.evolution;
+  if (resource === 'professionals') for (const row of data) restrictProfessionalFields(ctx, row);
   return { data, total: total.count, page, limit };
 }

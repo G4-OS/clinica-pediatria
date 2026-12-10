@@ -1,3 +1,4 @@
+import { assertClinicScope } from '@/lib/request-permissions';
 import { registryText } from '@/lib/schemas';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
@@ -30,10 +31,10 @@ export async function listRegistry(ctx: Context, kind: string, params: URLSearch
     permit(ctx, managers);
     return {
       data: await query(
-        `SELECT u.id,u.name,u.sort_order,u.active,u.deactivated_at,(SELECT count(*) FROM professionals p WHERE p.tenant_id=u.tenant_id AND p.unit_id=u.id AND p.active)::int AS professionals,(SELECT count(*) FROM patients p WHERE p.tenant_id=u.tenant_id AND p.unit_id=u.id)::int AS patients FROM units u WHERE u.tenant_id=$1 AND ($2::boolean OR u.id=ANY($3::uuid[])) ORDER BY u.active DESC,u.sort_order,u.name`,
-        [ctx.tenantId, isAdmin(ctx), ctx.unitIds],
+        `SELECT u.id,u.name,u.sort_order,u.active,u.deactivated_at,(SELECT count(*) FROM professionals p WHERE p.tenant_id=u.tenant_id AND p.unit_id=u.id AND p.active)::int AS professionals,(SELECT count(*) FROM patients p WHERE p.tenant_id=u.tenant_id AND p.unit_id=u.id)::int AS patients FROM units u WHERE u.tenant_id=$1 AND (u.id=ANY($3::uuid[]) OR ($2::boolean AND NOT u.active AND EXISTS (SELECT 1 FROM memberships m WHERE m.tenant_id=u.tenant_id AND m.user_id=$4 AND m.active AND u.id=ANY(m.unit_ids)))) ORDER BY u.active DESC,u.sort_order,u.name`,
+        [ctx.tenantId, isAdmin(ctx), ctx.unitIds, ctx.userId],
       ),
-      canCreate: isAdmin(ctx),
+      canCreate: isAdmin(ctx) && ctx.allUnits !== false,
     };
   }
   if (k === 'queues') {
@@ -51,8 +52,8 @@ export async function listRegistry(ctx: Context, kind: string, params: URLSearch
   if (k === 'specialties') {
     return {
       data: await query(
-        `SELECT s.code AS id,s.code,s.name,s.shared_room,s.sort_order,s.active,(SELECT count(*) FROM professionals p WHERE p.tenant_id=s.tenant_id AND p.specialty=s.code AND p.active)::int AS professionals FROM specialties s WHERE s.tenant_id=$1 ORDER BY s.active DESC,s.sort_order,s.name`,
-        [ctx.tenantId],
+        `SELECT s.code AS id,s.code,s.name,s.shared_room,s.sort_order,s.active,(SELECT count(*) FROM professionals p WHERE p.tenant_id=s.tenant_id AND p.specialty=s.code AND p.active AND p.unit_id=ANY($2::uuid[]))::int AS professionals FROM specialties s WHERE s.tenant_id=$1 ORDER BY s.active DESC,s.sort_order,s.name`,
+        [ctx.tenantId, ctx.unitIds],
       ),
       canCreate: managers.includes(ctx.role),
     };
@@ -60,10 +61,10 @@ export async function listRegistry(ctx: Context, kind: string, params: URLSearch
   permit(ctx, managers);
   return {
     data: await query(
-      `SELECT c.code AS id,c.code,c.name,c.description,c.synonyms,c.specialties,c.offered,c.active,(SELECT count(*) FROM professionals p WHERE p.tenant_id=c.tenant_id AND c.code=ANY(p.competencies) AND p.active)::int AS professionals FROM competency_catalog c WHERE c.tenant_id=$1 ORDER BY c.active DESC,c.name`,
-      [ctx.tenantId],
+      `SELECT c.code AS id,c.code,c.name,c.description,c.synonyms,c.specialties,c.offered,c.active,(SELECT count(*) FROM professionals p WHERE p.tenant_id=c.tenant_id AND c.code=ANY(p.competencies) AND p.active AND p.unit_id=ANY($2::uuid[]))::int AS professionals FROM competency_catalog c WHERE c.tenant_id=$1 ORDER BY c.active DESC,c.name`,
+      [ctx.tenantId, ctx.unitIds],
     ),
-    canCreate: true,
+    canCreate: ctx.allUnits !== false,
   };
 }
 
@@ -125,6 +126,7 @@ export async function saveRegistry(ctx: Context, kind: string, id: string | null
           [ctx.tenantId, id, d.name, d.sort_order],
         ));
       } else {
+        assertClinicScope(ctx);
         if (!isAdmin(ctx)) throw new ApiError(403, 'Somente a direção cria unidades.');
         await unique(
           c,
@@ -140,7 +142,7 @@ export async function saveRegistry(ctx: Context, kind: string, id: string | null
           [ctx.tenantId, d.name, d.sort_order],
         ));
         await c.query(
-          "UPDATE memberships SET unit_ids=array_append(unit_ids,$2) WHERE tenant_id=$1 AND active AND (role='ADMIN' OR user_id=$3) AND NOT $2=ANY(unit_ids)",
+          "UPDATE memberships SET unit_ids=array_append(unit_ids,$2) WHERE tenant_id=$1 AND active AND (user_id=$3 OR (role='ADMIN' AND module_permissions IS NULL AND NOT EXISTS (SELECT 1 FROM units un WHERE un.tenant_id=memberships.tenant_id AND un.active AND un.id<>$2 AND NOT un.id=ANY(memberships.unit_ids)))) AND NOT $2=ANY(unit_ids)",
           [ctx.tenantId, row.id, ctx.userId],
         );
       }
@@ -314,6 +316,16 @@ export async function setRegistryActive(ctx: Context, kind: string, id: string, 
         id,
       ]);
       if (!u) throw new ApiError(404, 'Unidade não encontrada.');
+      if (
+        !ctx.unitIds.includes(id) &&
+        !(
+          await c.query(
+            'SELECT 1 FROM memberships WHERE tenant_id=$1 AND user_id=$2 AND active AND $3=ANY(unit_ids)',
+            [ctx.tenantId, ctx.userId, id],
+          )
+        ).rowCount
+      )
+        throw new ApiError(403, 'Unidade não autorizada.');
       if (!d.active) {
         const {
           rows: [n],

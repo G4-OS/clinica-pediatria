@@ -1,3 +1,4 @@
+import { assertDeskCoreTenant } from './tenant';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ApiError } from '@/lib/errors';
@@ -72,9 +73,11 @@ async function connection() {
 
 /** Chama uma ferramenta do Desk Core. Erros do Desk Core viram ApiError com a mensagem dele. */
 export async function deskCore<T = any>(
+  tenantId: string,
   name: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
+  await assertDeskCoreTenant(tenantId);
   let r: any;
   try {
     r = await (
@@ -95,12 +98,16 @@ export async function deskCore<T = any>(
 }
 
 /** Chama o Desk Core sem derrubar a operação da clínica se ele estiver fora (ações de equipe). */
-export async function deskCoreQuiet(name: string, args: Record<string, unknown> = {}) {
+export async function deskCoreQuiet(
+  tenantId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+) {
   if (!deskCoreEnabled()) return null;
   try {
-    return await deskCore(name, args);
+    return await deskCore(tenantId, name, args);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
+    if (e instanceof ApiError && [403, 404].includes(e.status)) return null;
     console.error('[desk-core]', name, (e as Error).message);
     return null;
   }
@@ -108,7 +115,8 @@ export async function deskCoreQuiet(name: string, args: Record<string, unknown> 
 
 let healthAt = 0,
   healthOk = false;
-export async function deskCoreOnline() {
+export async function deskCoreOnline(tenantId: string) {
+  await assertDeskCoreTenant(tenantId);
   if (Date.now() - healthAt < 15000) return healthOk;
   healthAt = Date.now();
   try {

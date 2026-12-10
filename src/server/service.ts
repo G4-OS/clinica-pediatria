@@ -19,6 +19,12 @@ import {
 import { z } from 'zod';
 import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
+import { assertModuleAccess } from '@/lib/account-permissions';
+import {
+  canReadModule,
+  canAccessProfessionalFinance,
+  restrictProfessionalFields,
+} from '@/lib/request-permissions';
 import { assertUnit, permit, type Context } from '@/lib/security';
 import * as s from '@/lib/schemas';
 import { deskCoreTakeOver, deskCoreTeamMessage } from './desk-core/bridge';
@@ -36,6 +42,8 @@ import {
   auditRoles,
   readRoles,
 } from './repository';
+import { assertLinkedAccountManageable } from './users';
+import { clinicianModules } from '@/lib/professional-access';
 import { ensureAllowed } from './domain';
 import { resolveCounterparty } from './directory';
 import { transferConversation } from './transfers';
@@ -263,6 +271,19 @@ export async function createWithClient(
   const key = resource as keyof typeof schemas;
   permit(ctx, writeRoles[key]);
   const parsed = schemas[key].parse(input);
+  if (resource === 'professionals' && !canAccessProfessionalFinance(ctx, true)) {
+    const pro = parsed as z.infer<typeof s.professionalSchema>;
+    if (
+      pro.hourly_rate ||
+      pro.metadata.session_rate_30 ||
+      pro.metadata.pj_documents_confirmed ||
+      pro.metadata.pj_documents_evidence
+    )
+      throw new ApiError(
+        403,
+        'Definir valores de repasse e confirmar documentos PJ exige permissão financeira.',
+      );
+  }
   const data = { ...parsed } as Record<string, unknown>;
   {
     if (resource === 'professionals') delete (data.metadata as Record<string, unknown>).user_id;
@@ -289,7 +310,7 @@ export async function createWithClient(
       );
     await recordVersion(c, ctx, resource, row, 'Cadastro criado');
     await audit(c, ctx, 'record.created', resource, row.id, row.unit_id || null);
-    return row;
+    return resource === 'professionals' ? restrictProfessionalFields(ctx, row) : row;
   }
 }
 export async function update(ctx: Context, resource: string, id: string, input: unknown) {
@@ -314,7 +335,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
       version: z.number().int().positive(),
       data:
         key === 'professionals'
-          ? s.professionalSchema.partial({ registration: true })
+          ? s.professionalSchema.partial({ registration: true, hourly_rate: true })
           : schemas[key],
       reason: z.string().trim().max(3000).optional(),
     })
@@ -325,7 +346,28 @@ export async function update(ctx: Context, resource: string, id: string, input: 
     const current = await scopeRow(c, ctx, tableMap[resource], id, true);
     version(current, envelope.version);
     if (resource === 'professionals') {
+      const registration = data.registration as z.infer<typeof s.registrationSchema> | undefined;
+      if (current.metadata.user_id && registration) {
+        const previous = current.registration?.modules ?? clinicianModules;
+        if (
+          clinicianModules.some(
+            (module) => previous.includes(module) !== registration.modules.includes(module),
+          )
+        )
+          await assertLinkedAccountManageable(c, ctx, current.metadata.user_id);
+      }
       const metadata = data.metadata as Record<string, unknown>;
+      if (!canAccessProfessionalFinance(ctx, true)) {
+        data.hourly_rate = current.hourly_rate;
+        for (const field of [
+          'session_rate_30',
+          'pj_documents_confirmed',
+          'pj_documents_evidence',
+        ]) {
+          if (field in current.metadata) metadata[field] = current.metadata[field];
+          else delete metadata[field];
+        }
+      } else if (data.hourly_rate === undefined) data.hourly_rate = current.hourly_rate;
       // A conta vinculada é administrada em Usuários e acessos.
       if (current.metadata.user_id) metadata.user_id = current.metadata.user_id;
       else delete metadata.user_id;
@@ -393,7 +435,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
   });
   // Agente editado na tela vai na hora para o Desk Core (quando o motor é o Desk Core).
   if (resource === 'agents') await pushAgentToDeskCore(updated);
-  return updated;
+  return resource === 'professionals' ? restrictProfessionalFields(ctx, updated) : updated;
 }
 export async function detail(ctx: Context, resource: string, id: string) {
   s.uuid.parse(id);
@@ -414,34 +456,34 @@ export async function detail(ctx: Context, resource: string, id: string) {
         ).rows;
         documents = (
           await c.query(
-            'SELECT id,name,created_at FROM documents WHERE tenant_id=$1 AND patient_id=$2 AND deleted_at IS NULL ORDER BY created_at DESC',
-            [ctx.tenantId, id],
+            'SELECT id,name,created_at FROM documents WHERE tenant_id=$1 AND patient_id=$2 AND unit_id=ANY($3::uuid[]) AND deleted_at IS NULL ORDER BY created_at DESC',
+            [ctx.tenantId, id, ctx.unitIds],
           )
         ).rows;
         await audit(c, ctx, 'clinical.viewed', 'patients', id, row.unit_id);
       }
       const appointments = (
         await c.query(
-          'SELECT a.*,pr.name AS professional_name FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 ORDER BY starts_at DESC LIMIT 100',
-          [ctx.tenantId, id],
+          'SELECT a.*,pr.name AS professional_name FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 AND a.unit_id=ANY($3::uuid[]) ORDER BY starts_at DESC LIMIT 100',
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows.map((a) => (clinicRoles.includes(ctx.role) ? a : { ...a, evolution: undefined }));
       const statistics = (
         await c.query(
-          "SELECT count(*)::int AS total,count(*) FILTER(WHERE status='COMPLETED')::int AS completed,count(*) FILTER(WHERE status='ABSENT' AND absence_kind='PATIENT')::int AS absent,count(*) FILTER(WHERE status='CANCELLED' AND absence_kind='PATIENT')::int AS cancelled,count(*) FILTER(WHERE absence_kind='PROFESSIONAL')::int AS professional_absences FROM appointments WHERE tenant_id=$1 AND patient_id=$2",
-          [ctx.tenantId, id],
+          "SELECT count(*)::int AS total,count(*) FILTER(WHERE status='COMPLETED')::int AS completed,count(*) FILTER(WHERE status='ABSENT' AND absence_kind='PATIENT')::int AS absent,count(*) FILTER(WHERE status='CANCELLED' AND absence_kind='PATIENT')::int AS cancelled,count(*) FILTER(WHERE absence_kind='PROFESSIONAL')::int AS professional_absences FROM appointments WHERE tenant_id=$1 AND patient_id=$2 AND unit_id=ANY($3::uuid[])",
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows[0];
       const credits = (
         await c.query(
-          "SELECT c.*,i.name AS insurer_name,i.rules->>'contract_end' AS contract_end FROM session_credits c JOIN insurers i ON i.id=c.insurer_id AND i.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND c.patient_id=$2 ORDER BY c.created_at DESC",
-          [ctx.tenantId, id],
+          "SELECT c.*,i.name AS insurer_name,i.rules->>'contract_end' AS contract_end FROM session_credits c JOIN insurers i ON i.id=c.insurer_id AND i.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND c.patient_id=$2 AND c.unit_id=ANY($3::uuid[]) ORDER BY c.created_at DESC",
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows;
       const care_team = (
         await c.query(
-          'SELECT DISTINCT p.id,p.name,p.specialty,p.active FROM professionals p JOIN appointments a ON a.professional_id=p.id AND a.tenant_id=p.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 ORDER BY p.name',
-          [ctx.tenantId, id],
+          'SELECT DISTINCT p.id,p.name,p.specialty,p.active FROM professionals p JOIN appointments a ON a.professional_id=p.id AND a.tenant_id=p.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 AND a.unit_id=ANY($3::uuid[]) AND p.unit_id=ANY($3::uuid[]) ORDER BY p.name',
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows;
       const assessments = (
@@ -459,8 +501,8 @@ export async function detail(ctx: Context, resource: string, id: string) {
       const copayment_items = row.metadata.coparticipation
         ? (
             await c.query(
-              'SELECT bi.id,bi.amount::float,bi.snapshot,b.number AS batch_number FROM billing_items bi JOIN billing_batches b ON b.id=bi.batch_id AND b.tenant_id=bi.tenant_id JOIN appointments a ON a.id=bi.appointment_id AND a.tenant_id=bi.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 AND a.financial_hold=false ORDER BY a.starts_at DESC',
-              [ctx.tenantId, id],
+              'SELECT bi.id,bi.amount::float,bi.snapshot,b.number AS batch_number FROM billing_items bi JOIN billing_batches b ON b.id=bi.batch_id AND b.tenant_id=bi.tenant_id JOIN appointments a ON a.id=bi.appointment_id AND a.tenant_id=bi.tenant_id WHERE a.tenant_id=$1 AND a.patient_id=$2 AND a.financial_hold=false AND a.unit_id=ANY($3::uuid[]) ORDER BY a.starts_at DESC',
+              [ctx.tenantId, id, ctx.unitIds],
             )
           ).rows
         : [];
@@ -468,17 +510,19 @@ export async function detail(ctx: Context, resource: string, id: string) {
         ...row,
         clinical,
         documents,
-        appointments,
-        statistics,
-        credits,
-        care_team,
+        appointments: canReadModule(ctx, 'agenda') ? appointments : [],
+        statistics: canReadModule(ctx, 'agenda') ? statistics : null,
+        credits: canReadModule(ctx, 'guias') ? credits : [],
+        care_team: canReadModule(ctx, 'profissionais') ? care_team : [],
         assessments,
-        copayment: {
-          enabled: !!row.metadata.coparticipation,
-          rate: Number(plan.rules.co_payment || 0),
-          insurer_name: plan.name,
-          items: copayment_items,
-        },
+        copayment: canAccessProfessionalFinance(ctx)
+          ? {
+              enabled: !!row.metadata.coparticipation,
+              rate: Number(plan.rules.co_payment || 0),
+              insurer_name: plan.name,
+              items: copayment_items,
+            }
+          : { enabled: false, rate: 0, items: [] },
         clinical_access: clinicRoles.includes(ctx.role),
       };
     }
@@ -517,26 +561,31 @@ export async function detail(ctx: Context, resource: string, id: string) {
     if (resource === 'professionals') {
       row.caseload_count = (
         await c.query(
-          'SELECT count(DISTINCT patient_id)::int AS count FROM appointments WHERE tenant_id=$1 AND professional_id=$2',
-          [ctx.tenantId, id],
+          'SELECT count(DISTINCT patient_id)::int AS count FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND unit_id=ANY($3::uuid[])',
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows[0].count;
       row.future_sessions = (
         await c.query(
-          "SELECT count(*)::int AS count FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND starts_at>now() AND status IN('SCHEDULED','ARRIVED')",
-          [ctx.tenantId, id],
+          "SELECT count(*)::int AS count FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND unit_id=ANY($3::uuid[]) AND starts_at>now() AND status IN('SCHEDULED','ARRIVED')",
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows[0].count;
       row.documents = (
         await c.query(
-          "SELECT id,name,document_kind,created_at FROM documents WHERE tenant_id=$1 AND professional_id=$2 AND deleted_at IS NULL AND ($3::boolean OR document_kind='CERTIFICATE') ORDER BY created_at DESC",
-          [ctx.tenantId, id, financeRoles.includes(ctx.role)],
+          "SELECT id,name,document_kind,created_at FROM documents WHERE tenant_id=$1 AND professional_id=$2 AND unit_id=ANY($4::uuid[]) AND deleted_at IS NULL AND ($3::boolean OR document_kind='CERTIFICATE') ORDER BY created_at DESC",
+          [
+            ctx.tenantId,
+            id,
+            financeRoles.includes(ctx.role) && canAccessProfessionalFinance(ctx),
+            ctx.unitIds,
+          ],
         )
       ).rows;
       row.transfers = (
         await c.query(
-          'SELECT t.id,t.reason,p.name AS patient_name,pf.name AS from_name,pt.name AS to_name FROM patient_transfers t JOIN patients p ON p.id=t.patient_id AND p.tenant_id=t.tenant_id JOIN professionals pf ON pf.id=t.from_professional_id AND pf.tenant_id=t.tenant_id JOIN professionals pt ON pt.id=t.to_professional_id AND pt.tenant_id=t.tenant_id WHERE t.tenant_id=$1 AND (t.from_professional_id=$2 OR t.to_professional_id=$2)',
-          [ctx.tenantId, id],
+          'SELECT t.id,t.reason,p.name AS patient_name,pf.name AS from_name,pt.name AS to_name FROM patient_transfers t JOIN patients p ON p.id=t.patient_id AND p.tenant_id=t.tenant_id JOIN professionals pf ON pf.id=t.from_professional_id AND pf.tenant_id=t.tenant_id JOIN professionals pt ON pt.id=t.to_professional_id AND pt.tenant_id=t.tenant_id WHERE t.tenant_id=$1 AND (t.from_professional_id=$2 OR t.to_professional_id=$2) AND p.unit_id=ANY($3::uuid[]) AND pf.unit_id=ANY($3::uuid[]) AND pt.unit_id=ANY($3::uuid[])',
+          [ctx.tenantId, id, ctx.unitIds],
         )
       ).rows;
       if (!managers.includes(ctx.role)) delete row.registration;
@@ -554,6 +603,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
       }
     }
 
+    if (resource === 'professionals') return restrictProfessionalFields(ctx, row);
     if (resource === 'appointments') {
       const {
         rows: [extra],
@@ -562,8 +612,13 @@ export async function detail(ctx: Context, resource: string, id: string) {
         [ctx.tenantId, row.patient_id, row.professional_id],
       );
       Object.assign(row, extra);
-      if (ctx.role === 'CLINICIAN') await clinicalAccess(ctx, row.patient_id);
-      if (!clinicRoles.includes(ctx.role)) delete row.evolution;
+      if (ctx.role === 'CLINICIAN') {
+        const professional = await scopeRow(c, ctx, 'professionals', row.professional_id);
+        if (professional.metadata.user_id !== ctx.userId)
+          throw new ApiError(403, 'Sessão fora da sua agenda.');
+        await clinicalAccess(ctx, row.patient_id);
+      }
+      if (!clinicRoles.includes(ctx.role) || !canReadModule(ctx, 'pacientes')) delete row.evolution;
     }
     return row;
   });
@@ -579,6 +634,7 @@ export async function createAppointmentsWithClient(
   ctx: Context,
   d: z.infer<typeof s.appointmentSchema>,
 ) {
+  assertModuleAccess(ctx, ['agenda'], true);
   permit(ctx, receptionRoles);
   assertUnit(ctx, d.unit_id);
   const prof = await scopeRow(c, ctx, 'professionals', d.professional_id, true),
@@ -746,6 +802,12 @@ export async function createAppointmentsWithClient(
 }
 export async function appointmentEvent(ctx: Context, id: string, input: unknown) {
   const d = s.eventSchema.parse(input);
+  const section = ['approve', 'return'].includes(d.action)
+    ? 'auditoria'
+    : ['authorize', 'sign'].includes(d.action)
+      ? 'guias'
+      : 'agenda';
+  assertModuleAccess(ctx, [section], true);
   const clinical = ['start', 'complete'].includes(d.action),
     auditing = ['approve', 'return'].includes(d.action);
   permit(ctx, clinical ? clinicRoles : auditing ? auditRoles : receptionRoles);
@@ -1121,8 +1183,8 @@ export async function command(
     });
     // O Desk Core guarda o histórico e sabe que a equipe assumiu (não derruba a resposta se estiver fora).
     if (whatsapp) {
-      if (paused) await deskCoreTakeOver(id, 'Equipe');
-      await deskCoreTeamMessage(id, d.content, 'Equipe');
+      if (paused) await deskCoreTakeOver(ctx.tenantId, id, 'Equipe');
+      await deskCoreTeamMessage(ctx.tenantId, id, d.content, 'Equipe');
     }
     return created;
   }

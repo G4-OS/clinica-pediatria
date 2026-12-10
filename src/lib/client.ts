@@ -1,5 +1,11 @@
 'use client';
 let refresh: Promise<void> | null = null;
+let pageClinic: string | undefined;
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'integrar-clinic-change' && pageClinic) location.replace('/perfil');
+  });
+}
 export class ApiClientError extends Error {
   constructor(
     public status: number,
@@ -40,6 +46,7 @@ export async function api<T = any>(
   retry = true,
 ): Promise<T> {
   const headers = new Headers(options.headers);
+  if (pageClinic && !path.startsWith('auth/')) headers.set('x-integrar-clinica', pageClinic);
   if (options.body && !(options.body instanceof FormData))
     headers.set('Content-Type', 'application/json');
   if (options.method && options.method !== 'GET') headers.set('x-csrf-token', csrf());
@@ -74,7 +81,10 @@ export async function api<T = any>(
       body.fields,
     );
   }
-  return response.json();
+  const data = await response.json();
+  if (path === 'meta' && typeof data?.user?.tenantId === 'string')
+    pageClinic ??= data.user.tenantId;
+  return data;
 }
 export const post = <T = any>(path: string, data: unknown) =>
   api<T>(path, { method: 'POST', body: JSON.stringify(data) });

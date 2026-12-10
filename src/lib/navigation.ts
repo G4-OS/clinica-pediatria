@@ -93,7 +93,8 @@ export const sectionInfo: Record<Section, { title: string; description: string }
   },
   usuarios: {
     title: 'Usuários e acessos',
-    description: 'Quem entra na plataforma, com qual perfil e em quais unidades.',
+    description:
+      'Cadastre a equipe e defina as unidades, os módulos e as ações liberadas para cada pessoa.',
   },
   configuracoes: {
     title: 'Configurações',
@@ -184,8 +185,14 @@ export function isSection(value: string): value is Section {
 }
 
 /** O perfil é sempre acessível; as demais páginas dependem do papel do usuário. */
-export function sectionAllowed(section: string, role: string, modules?: string[]): boolean {
+export function sectionAllowed(
+  section: string,
+  role: string,
+  modules?: string[],
+  permissions?: Partial<Record<string, 'read' | 'write'>> | null,
+): boolean {
   if (section === 'perfil') return true;
+  if (permissions && !Object.hasOwn(permissions, section)) return false;
   if (role === 'CLINICIAN' && modules && !modules.includes(section)) return false;
   const allowed = roleSections[role];
   if (!allowed) return false;

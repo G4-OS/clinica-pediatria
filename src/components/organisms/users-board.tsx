@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
@@ -16,6 +16,12 @@ import {
   Stethoscope,
   Mail,
 } from 'lucide-react';
+import { useWorkspaceContext } from '../templates/workspace-context';
+import { ModulePermissionsEditor, type ModuleLevels } from './module-permissions-editor';
+import { EditorHost, type EditorState } from './editor-host';
+import { sectionAllowed } from '@/lib/navigation';
+import { labels } from '@/lib/schemas';
+import type { Entity } from '@/lib/types';
 import { api, post, patch } from '@/lib/client';
 import { useNotices } from '@/stores/workspace';
 import { Button } from '../atoms/button';
@@ -35,18 +41,27 @@ type User = {
   unit_ids: string[];
   active: boolean;
   is_self: boolean;
+  can_manage: boolean;
+  shared_identity: boolean;
+  module_permissions: ModuleLevels | null;
   professional_id: string | null;
   professional_name: string | null;
   deactivated_at: string | null;
 };
 type Option = { id: string; name: string };
-type Professional = Option & { specialty: string; unit_id: string; user_id: string | null };
+type Professional = Option & {
+  specialty: string;
+  unit_id: string;
+  user_id: string | null;
+  modules?: string[] | null;
+};
 type Data = {
   data: User[];
   summary: { active: number; inactive: number; pending: number; without_password: number };
   units: Option[];
   professionals: Professional[];
   canGrantAdmin: boolean;
+  rolePermissions: Record<string, string[]>;
 };
 type Credential = {
   email: string;
@@ -56,8 +71,11 @@ type Credential = {
   invite?: { mode: 'SMTP' | 'SIMULATED' };
 };
 export const roleInfo: Record<string, [string, string]> = {
-  ADMIN: ['Direção clínica', 'Acesso total, inclusive conceder o perfil de direção.'],
-  MANAGEMENT: ['Gestão da unidade', 'Acesso total às unidades, exceto contas de direção.'],
+  ADMIN: [
+    'Direção clínica',
+    'Gestão clínica e concessão de perfis de direção nas unidades autorizadas.',
+  ],
+  MANAGEMENT: ['Gestão da unidade', 'Administração da equipe e das unidades autorizadas.'],
   RECEPTION: ['Recepção', 'Agenda, atendimento, pacientes e guias.'],
   CLINICIAN: [
     'Profissional de saúde',
@@ -78,6 +96,23 @@ const ago = (v: string | null) =>
   v ? formatDistanceToNow(new Date(v), { addSuffix: true, locale: ptBR }) : 'Nunca entrou';
 
 export function UsersBoard() {
+  const { meta, role: actorRole, revision, lookupsReady } = useWorkspaceContext();
+  const actorPermissions = meta.user.modulePermissions;
+  const canEditUsers = !actorPermissions || actorPermissions.usuarios === 'write';
+  const canSeeProfessionals = sectionAllowed(
+    'profissionais',
+    actorRole,
+    meta.user.modules,
+    actorPermissions,
+  );
+  const canEditProfessionals =
+    canSeeProfessionals && (!actorPermissions || actorPermissions.profissionais === 'write');
+  const [tab, setTab] = useState<'accounts' | 'professionals'>('accounts');
+  const [unit, setUnit] = useState('');
+  const [professionalSearch, setProfessionalSearch] = useState('');
+  const [professionalEditor, setProfessionalEditor] = useState<EditorState | null>(null);
+  const [newProfessionalUser, setNewProfessionalUser] = useState<Professional | null>(null);
+  const [opening, setOpening] = useState('');
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(''),
     [q, setQ] = useState(''),
@@ -86,14 +121,20 @@ export function UsersBoard() {
     [status, setStatus] = useState('active'),
     [editing, setEditing] = useState<User | 'new' | null>(null),
     [credential, setCredential] = useState<Credential | null>(null);
+  const lastRequest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++lastRequest.current;
     try {
-      setData(await api<Data>('users?' + new URLSearchParams({ q: query, role, status })));
+      const next = await api<Data>(
+        'users?' + new URLSearchParams({ q: query, role, status, unit }),
+      );
+      if (request !== lastRequest.current) return;
+      setData(next);
       setError('');
     } catch (e) {
-      setError((e as Error).message);
+      if (request === lastRequest.current) setError((e as Error).message);
     }
-  }, [query, role, status]);
+  }, [query, role, status, unit, revision]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -118,180 +159,345 @@ export function UsersBoard() {
       </div>
     );
   const unitName = (id: string) => data.units.find((u) => u.id === id)?.name;
+  const professionals = data.professionals.filter(
+    (p) =>
+      (!unit || p.unit_id === unit) &&
+      p.name
+        .toLocaleLowerCase('pt-BR')
+        .includes(professionalSearch.trim().toLocaleLowerCase('pt-BR')),
+  );
+  const unitFilter = (
+    <select
+      className="input"
+      aria-label="Filtrar por unidade"
+      value={unit}
+      onChange={(e) => setUnit(e.target.value)}
+    >
+      <option value="">Todas as unidades autorizadas</option>
+      {data.units.map((u) => (
+        <option key={u.id} value={u.id}>
+          {u.name}
+        </option>
+      ))}
+    </select>
+  );
+  async function editProfessional(id: string) {
+    setOpening(id);
+    setError('');
+    try {
+      const entity = await api<Entity>('professionals/' + id);
+      setProfessionalEditor({ resource: 'professionals', entity });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setOpening('');
+    }
+  }
   return (
     <>
-      <div className="metrics">
-        <MetricCard
-          title="Acessos ativos"
-          value={data.summary.active}
-          detail="Podem entrar na plataforma"
-          icon={UserCheck}
-        />
-        <MetricCard
-          title="Aguardando nova senha"
-          value={data.summary.pending}
-          detail="Entraram ou vão entrar com senha provisória"
-          icon={KeyRound}
-        />
-        <MetricCard
-          title="Sem senha definida"
-          value={data.summary.without_password}
-          detail="Precisam de redefinição para entrar"
-          icon={ShieldAlert}
-        />
-        <MetricCard
-          title="Desativados"
-          value={data.summary.inactive}
-          detail="Histórico preservado na auditoria"
-          icon={UserX}
-        />
-      </div>
-      <div className="toolbar">
-        <div className="search-field">
-          <Search size={17} />
-          <Input
-            aria-label="Buscar usuários"
-            placeholder="Buscar por nome ou e-mail…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
+      {canSeeProfessionals && (
+        <div className="tabs" aria-label="Cadastros">
+          <button
+            className={tab === 'accounts' ? 'active' : ''}
+            aria-pressed={tab === 'accounts'}
+            onClick={() => setTab('accounts')}
+          >
+            Contas de usuário
+          </button>
+          <button
+            className={tab === 'professionals' ? 'active' : ''}
+            aria-pressed={tab === 'professionals'}
+            onClick={() => setTab('professionals')}
+          >
+            Profissionais e vínculos
+          </button>
         </div>
-        <select
-          className="input"
-          aria-label="Filtrar perfil"
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-        >
-          <option value="">Todos os perfis</option>
-          {Object.entries(roleInfo).map(([k, [l]]) => (
-            <option key={k} value={k}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <div className="segmented" role="group" aria-label="Situação">
-          {[
-            ['active', 'Ativos'],
-            ['inactive', 'Desativados'],
-            ['all', 'Todos'],
-          ].map(([k, l]) => (
-            <Button
-              key={k}
-              variant={status === k ? 'primary' : 'ghost'}
-              aria-pressed={status === k}
-              onClick={() => setStatus(k)}
-            >
-              {l}
-            </Button>
-          ))}
-        </div>
-        <Button className="toolbar-end" onClick={() => setEditing('new')}>
-          <Plus size={17} />
-          Novo usuário
-        </Button>
-      </div>
-      <div className="card table-card">
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Usuário</th>
-                <th>Perfil</th>
-                <th>Unidades e vínculo</th>
-                <th>Senha</th>
-                <th>Último acesso</th>
-                <th>Situação</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.data.map((u) => (
-                <tr
-                  key={u.id}
-                  className={u.is_self ? '' : 'clickable'}
-                  tabIndex={u.is_self ? undefined : 0}
-                  onClick={() => !u.is_self && setEditing(u)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !u.is_self) setEditing(u);
-                  }}
-                >
-                  <td>
-                    <div className="identity">
-                      <span className="avatar">{initials(u.name)}</span>
-                      <div>
-                        <strong>
-                          {u.name}
-                          {u.is_self && <span className="tag self-tag">você</span>}
-                        </strong>
-                        <small>{u.email}</small>
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <span className="role-pill" data-role={u.role}>
-                      {roleInfo[u.role]?.[0] || u.role}
-                    </span>
-                    {u.job_title && <small>{u.job_title}</small>}
-                  </td>
-                  <td>
-                    {u.professional_name ? (
-                      <span className="linked">
-                        <Stethoscope size={14} />
-                        {u.professional_name}
-                      </span>
-                    ) : null}
-                    <div className="tags">
-                      {u.unit_ids.length >= data.units.length && data.units.length > 1 ? (
-                        <span className="tag">Todas as unidades</span>
-                      ) : (
-                        u.unit_ids.map((id) => (
-                          <span className="tag" key={id}>
-                            {unitName(id) || 'Outra unidade'}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    {!u.has_password ? (
-                      <Badge value="CANCELLED" label="Sem senha" />
-                    ) : u.must_change_password ? (
-                      <Badge value="PENDING" label="Provisória" />
-                    ) : (
-                      <Badge value="APPROVED" label="Definida" />
-                    )}
-                  </td>
-                  <td>
-                    <span className="muted">{ago(u.last_login_at)}</span>
-                  </td>
-                  <td>
-                    {u.active ? (
-                      <Badge value="COMPLETED" label="Ativo" />
-                    ) : (
-                      <Badge value="neutral" label="Desativado" />
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!data.data.length && (
-            <div className="empty">
-              <strong>Nenhum usuário encontrado</strong>
-              <p>Revise a busca e os filtros, ou cadastre um novo acesso.</p>
+      )}
+      {tab === 'accounts' || !canSeeProfessionals ? (
+        <>
+          <div className="metrics">
+            <MetricCard
+              title="Acessos ativos"
+              value={data.summary.active}
+              detail="Podem entrar na plataforma"
+              icon={UserCheck}
+            />
+            <MetricCard
+              title="Aguardando nova senha"
+              value={data.summary.pending}
+              detail="Entraram ou vão entrar com senha provisória"
+              icon={KeyRound}
+            />
+            <MetricCard
+              title="Sem senha definida"
+              value={data.summary.without_password}
+              detail="Precisam de redefinição para entrar"
+              icon={ShieldAlert}
+            />
+            <MetricCard
+              title="Desativados"
+              value={data.summary.inactive}
+              detail="Histórico preservado na auditoria"
+              icon={UserX}
+            />
+          </div>
+          <div className="toolbar">
+            <div className="search-field">
+              <Search size={17} />
+              <Input
+                aria-label="Buscar usuários"
+                placeholder="Buscar por nome ou e-mail…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
             </div>
-          )}
-        </div>
-        <div className="pagination">
-          <span>
-            {data.data.length} {data.data.length === 1 ? 'usuário' : 'usuários'} · seu próprio
-            acesso é ajustado em Meu perfil
-          </span>
-        </div>
-      </div>
+            <select
+              className="input"
+              aria-label="Filtrar perfil"
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+            >
+              <option value="">Todos os perfis</option>
+              {Object.entries(roleInfo).map(([k, [l]]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+            {unitFilter}
+            <div className="segmented" role="group" aria-label="Situação">
+              {[
+                ['active', 'Ativos'],
+                ['inactive', 'Desativados'],
+                ['all', 'Todos'],
+              ].map(([k, l]) => (
+                <Button
+                  key={k}
+                  variant={status === k ? 'primary' : 'ghost'}
+                  aria-pressed={status === k}
+                  onClick={() => setStatus(k)}
+                >
+                  {l}
+                </Button>
+              ))}
+            </div>
+            {canEditUsers && (
+              <Button
+                className="toolbar-end"
+                onClick={() => {
+                  setNewProfessionalUser(null);
+                  setEditing('new');
+                }}
+              >
+                <Plus size={17} />
+                Novo usuário
+              </Button>
+            )}
+          </div>
+          <div className="card table-card">
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Usuário</th>
+                    <th>Perfil</th>
+                    <th>Unidades e vínculo</th>
+                    <th>Senha</th>
+                    <th>Último acesso</th>
+                    <th>Situação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.data.map((u) => (
+                    <tr
+                      key={u.id}
+                      className="clickable"
+                      tabIndex={0}
+                      onClick={() => setEditing(u)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') setEditing(u);
+                      }}
+                    >
+                      <td>
+                        <div className="identity">
+                          <span className="avatar">{initials(u.name)}</span>
+                          <div>
+                            <strong>
+                              {u.name}
+                              {u.is_self && <span className="tag self-tag">você</span>}
+                            </strong>
+                            <small>{u.email}</small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="role-pill" data-role={u.role}>
+                          {roleInfo[u.role]?.[0] || u.role}
+                        </span>
+                        <small>
+                          {u.module_permissions === null || u.module_permissions === undefined
+                            ? 'Padrão do perfil'
+                            : 'Permissões personalizadas'}
+                        </small>
+                        {u.job_title && <small>{u.job_title}</small>}
+                      </td>
+                      <td>
+                        {u.professional_name ? (
+                          <span className="linked">
+                            <Stethoscope size={14} />
+                            {u.professional_name}
+                          </span>
+                        ) : null}
+                        <div className="tags">
+                          {data.units.length > 1 &&
+                          data.units.every((unit) => u.unit_ids.includes(unit.id)) ? (
+                            <span className="tag">
+                              Todas as {data.units.length} unidades listadas
+                            </span>
+                          ) : (
+                            u.unit_ids.map((id) => (
+                              <span className="tag" key={id}>
+                                {unitName(id) || 'Outra unidade'}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {!u.has_password ? (
+                          <Badge value="CANCELLED" label="Sem senha" />
+                        ) : u.must_change_password ? (
+                          <Badge value="PENDING" label="Provisória" />
+                        ) : (
+                          <Badge value="APPROVED" label="Definida" />
+                        )}
+                      </td>
+                      <td>
+                        <span className="muted">{ago(u.last_login_at)}</span>
+                      </td>
+                      <td>
+                        {u.active ? (
+                          <Badge value="COMPLETED" label="Ativo" />
+                        ) : (
+                          <Badge value="neutral" label="Desativado" />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!data.data.length && (
+                <div className="empty">
+                  <strong>Nenhum usuário encontrado</strong>
+                  <p>Revise a busca e os filtros, ou cadastre um novo acesso.</p>
+                </div>
+              )}
+            </div>
+            <div className="pagination">
+              <span>
+                {data.data.length} {data.data.length === 1 ? 'usuário' : 'usuários'} · Seus dados
+                pessoais e suas clínicas autorizadas estão em Meu perfil.
+              </span>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="toolbar">
+            <div className="search-field">
+              <Search size={17} />
+              <Input
+                aria-label="Buscar profissional"
+                placeholder="Buscar profissional por nome…"
+                value={professionalSearch}
+                onChange={(e) => setProfessionalSearch(e.target.value)}
+              />
+            </div>
+            {unitFilter}
+            {canEditProfessionals && (
+              <Button
+                className="toolbar-end"
+                disabled={!lookupsReady}
+                onClick={() => setProfessionalEditor({ resource: 'professionals' })}
+              >
+                <Plus size={17} />
+                Cadastrar profissional
+              </Button>
+            )}
+          </div>
+          <div className="card table-card">
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Profissional</th>
+                    <th>Unidade</th>
+                    <th>Conta de acesso</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {professionals.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.name}</strong>
+                        <small>{labels[p.specialty] || p.specialty}</small>
+                      </td>
+                      <td>{unitName(p.unit_id)}</td>
+                      <td>{p.user_id ? 'Conta vinculada' : 'Sem conta vinculada'}</td>
+                      <td>
+                        <div className="actions">
+                          {canEditProfessionals && (
+                            <Button
+                              variant="secondary"
+                              disabled={!lookupsReady || !!opening}
+                              onClick={() => void editProfessional(p.id)}
+                              aria-label={'Editar cadastro de ' + p.name}
+                            >
+                              Editar cadastro
+                            </Button>
+                          )}
+                          {!p.user_id && canEditUsers && (
+                            <Button
+                              variant="secondary"
+                              onClick={() => {
+                                setNewProfessionalUser(p);
+                                setEditing('new');
+                              }}
+                              aria-label={'Criar acesso para ' + p.name}
+                            >
+                              Criar acesso
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!professionals.length && (
+                <div className="empty">
+                  <strong>Nenhum profissional ativo encontrado</strong>
+                  <p>Confira a unidade e a busca pelo nome.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+      <EditorHost editor={professionalEditor} onClose={() => setProfessionalEditor(null)} />
       {editing && (
         <UserEditor
           user={editing === 'new' ? null : editing}
           data={data}
+          initialProfessional={editing === 'new' ? newProfessionalUser : null}
+          canEdit={canEditUsers}
+          ceiling={actorPermissions}
           onClose={() => setEditing(null)}
           onSaved={(c) => {
             setEditing(null);
@@ -310,22 +516,37 @@ export function UsersBoard() {
 function UserEditor({
   user,
   data,
+  initialProfessional,
+  canEdit,
+  ceiling,
   onClose,
   onSaved,
 }: {
   user: User | null;
   data: Data;
+  initialProfessional: Professional | null;
+  canEdit: boolean;
+  ceiling?: ModuleLevels | null;
   onClose: () => void;
   onSaved: (c?: Credential) => void;
 }) {
   const { add } = useNotices();
   const [form, setForm] = useState({
-    name: user?.name || '',
+    name: user?.name || initialProfessional?.name || '',
     email: user?.email || '',
     job_title: user?.job_title || '',
-    role: user?.role || 'RECEPTION',
+    role: user?.role || (initialProfessional ? 'CLINICIAN' : 'RECEPTION'),
     unit_ids: user?.unit_ids || (data.units.length === 1 ? [data.units[0].id] : []),
-    professional_id: user?.professional_id || '',
+    professional_id: user?.professional_id || initialProfessional?.id || '',
+  });
+  const [permissions, setPermissions] = useState<ModuleLevels | null>(() => {
+    if (user) return user.module_permissions ?? null;
+    if (!ceiling) return null;
+    return Object.fromEntries(
+      (data.rolePermissions[form.role] || [])
+        .filter((key) => ceiling[key])
+        .map((key) => [key, ceiling[key]]),
+    );
   });
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -334,7 +555,25 @@ function UserEditor({
     [reason, setReason] = useState('');
   const set = (k: string, v: unknown) => setForm((f) => ({ ...f, [k]: v }));
   const clinician = form.role === 'CLINICIAN',
-    lockedAdmin = user?.role === 'ADMIN' && !data.canGrantAdmin;
+    locked =
+      !canEdit || (!!user && (!user.can_manage || (user.role === 'ADMIN' && !data.canGrantAdmin)));
+  const linked = clinician ? data.professionals.find((p) => p.id === form.professional_id) : null;
+  const roleModules = data.rolePermissions[form.role] || [];
+  const eligible = roleModules.filter(
+    (section) => !linked?.modules || linked.modules.includes(section),
+  );
+  function changeRole(nextRole: string) {
+    set('role', nextRole);
+    if (permissions || ceiling) {
+      const next = Object.fromEntries(
+        (data.rolePermissions[nextRole] || []).flatMap((key) => {
+          const level = permissions ? permissions[key] : ceiling?.[key];
+          return level ? [[key, level]] : [];
+        }),
+      );
+      setPermissions(next);
+    }
+  }
   async function run(kind: string, fn: () => Promise<void>) {
     setBusy(kind);
     setError('');
@@ -355,17 +594,28 @@ function UserEditor({
     role: form.role,
     unit_ids: clinician ? [] : form.unit_ids,
     professional_id: clinician ? form.professional_id || null : null,
+    module_permissions:
+      permissions &&
+      Object.fromEntries(
+        eligible.filter((key) => permissions[key]).map((key) => [key, permissions[key]]),
+      ),
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (locked) return;
     void run('save', async () => {
       if (user) {
         await patch('users/' + user.id, payload());
         add('Acesso atualizado.');
         onSaved();
       } else {
-        const r = await post<Omit<Credential, 'title'>>('users', payload());
-        onSaved({ ...r, title: 'Usuário criado' });
+        const r = await post<
+          Omit<Credential, 'title'> | { existingAccount: true; temporaryPassword: null }
+        >('users', payload());
+        if (r.temporaryPassword === null) {
+          add('Acesso à clínica liberado. A pessoa entra com sua conta existente.');
+          onSaved();
+        } else onSaved({ ...r, title: 'Usuário criado' });
       }
     });
   };
@@ -374,19 +624,26 @@ function UserEditor({
     /\S+@\S+\.\S+/.test(form.email) &&
     (clinician ? !!form.professional_id : form.unit_ids.length > 0);
   return (
-    <Dialog title={user ? 'Editar acesso' : 'Novo usuário'} onClose={onClose} wide>
-      {lockedAdmin && (
-        <p className="note">
-          Contas de direção só podem ser alteradas por outro usuário com perfil de direção.
-        </p>
-      )}
+    <Dialog
+      title={user ? (locked ? 'Consultar acesso' : 'Editar acesso') : 'Novo usuário'}
+      onClose={onClose}
+      wide
+    >
+      {locked && <p className="note">Você pode consultar as permissões desta conta.</p>}
       <form onSubmit={submit} noValidate>
-        <fieldset className="user-form" disabled={lockedAdmin}>
+        <fieldset className="user-form" disabled={locked}>
+          {user?.shared_identity && (
+            <p className="note">
+              A pessoa usa esta conta em mais de uma clínica. Os dados pessoais e a senha são
+              gerenciados em Meu perfil.
+            </p>
+          )}
           <div className="form-grid">
             <label className="field">
               Nome completo
               <input
                 className="input"
+                disabled={user?.shared_identity}
                 value={form.name}
                 onChange={(e) => set('name', e.target.value)}
                 autoComplete="off"
@@ -400,6 +657,7 @@ function UserEditor({
               <input
                 className="input"
                 type="email"
+                disabled={user?.shared_identity}
                 value={form.email}
                 onChange={(e) => set('email', e.target.value)}
                 autoComplete="off"
@@ -409,7 +667,11 @@ function UserEditor({
               {fields.email ? (
                 <span className="field-error">{fields.email[0]}</span>
               ) : (
-                user && <small>Trocar o e-mail encerra as sessões abertas desta pessoa.</small>
+                user &&
+                !locked &&
+                !user.shared_identity && (
+                  <small>Trocar o e-mail encerra as sessões abertas desta pessoa.</small>
+                )
               )}
             </label>
             <label className="field full">
@@ -418,6 +680,7 @@ function UserEditor({
               </span>
               <input
                 className="input"
+                disabled={user?.shared_identity}
                 value={form.job_title}
                 onChange={(e) => set('job_title', e.target.value)}
                 maxLength={80}
@@ -445,7 +708,7 @@ function UserEditor({
                       value={k}
                       checked={form.role === k}
                       disabled={disabled}
-                      onChange={() => set('role', k)}
+                      onChange={() => changeRole(k)}
                     />
                     <strong>{l}</strong>
                     <small>{d}</small>
@@ -473,11 +736,18 @@ function UserEditor({
                   );
                 })}
               </select>
-              <small>A unidade e a agenda vêm do cadastro do profissional.</small>
+              <small>
+                A unidade, a agenda e os módulos clínicos disponíveis vêm do cadastro do
+                profissional.
+              </small>
             </label>
           ) : (
             <div className="field">
               <span className="field-label">Unidades liberadas</span>
+              <small>
+                A pessoa pode consultar dados nas unidades selecionadas desta clínica. Cada outra
+                clínica concede seu próprio acesso.
+              </small>
               <div className="unit-grid">
                 {data.units.map((u) => (
                   <label
@@ -508,16 +778,28 @@ function UserEditor({
                   onClick={() =>
                     set(
                       'unit_ids',
-                      form.unit_ids.length === data.units.length ? [] : data.units.map((u) => u.id),
+                      data.units.every((u) => form.unit_ids.includes(u.id))
+                        ? []
+                        : data.units.map((u) => u.id),
                     )
                   }
                 >
-                  {form.unit_ids.length === data.units.length
+                  {data.units.every((u) => form.unit_ids.includes(u.id))
                     ? 'Limpar seleção'
                     : 'Selecionar todas'}
                 </button>
               )}
             </div>
+          )}
+          <ModulePermissionsEditor
+            modules={eligible}
+            value={permissions}
+            ceiling={ceiling}
+            locked={locked}
+            onChange={setPermissions}
+          />
+          {fields.module_permissions && (
+            <span className="field-error">{fields.module_permissions[0]}</span>
           )}
         </fieldset>
         {error && (
@@ -527,27 +809,31 @@ function UserEditor({
         )}
         <div className="form-footer">
           <span className="muted">
-            {user
-              ? 'As permissões valem a partir da próxima ação da pessoa.'
-              : 'Uma senha provisória será gerada e exibida uma única vez.'}
+            {locked
+              ? ''
+              : user
+                ? 'As permissões valem a partir da próxima ação da pessoa.'
+                : 'Contas novas recebem uma senha provisória. Contas existentes mantêm a senha pessoal.'}
           </span>
           <div className="actions">
             <Button variant="secondary" onClick={onClose}>
-              Cancelar
+              {locked ? 'Fechar' : 'Cancelar'}
             </Button>
-            <Button type="submit" disabled={!valid || !!busy || lockedAdmin}>
-              {busy === 'save' && <RefreshCw className="spin" size={15} />}
-              {user ? 'Salvar alterações' : 'Criar usuário'}
-            </Button>
+            {!locked && (
+              <Button type="submit" disabled={!valid || !!busy}>
+                {busy === 'save' && <RefreshCw className="spin" size={15} />}
+                {user ? 'Salvar alterações' : 'Criar usuário'}
+              </Button>
+            )}
           </div>
         </div>
       </form>
-      {user && !lockedAdmin && (
+      {user && !locked && (
         <section className="user-danger">
           <h3>Senha e acesso</h3>
           {confirm === null && (
             <div className="user-danger-actions">
-              {user.active && (
+              {user.active && !user.shared_identity && (
                 <div>
                   <div>
                     <strong>Reenviar convite por e-mail</strong>
@@ -581,7 +867,7 @@ function UserEditor({
                   </Button>
                 </div>
               )}
-              {user.active && (
+              {user.active && !user.shared_identity && (
                 <div>
                   <div>
                     <strong>Redefinir senha</strong>

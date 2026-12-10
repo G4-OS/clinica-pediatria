@@ -95,20 +95,22 @@ export function receptionAgentToDeskCore(triage?: any) {
 
 /** Salvou um cenário na tela: vai na hora para o Desk Core (sem derrubar o salvamento se ele estiver fora). */
 export const pushScenarioToDeskCore = (s: any) =>
-  deskCoreQuiet('salvar_cenario', scenarioToDeskCore(s));
+  deskCoreQuiet(s.tenant_id, 'salvar_cenario', scenarioToDeskCore(s));
 export const pushAgentToDeskCore = async (a: any) => {
-  const r = await deskCoreQuiet('salvar_agente', agentToDeskCore(a));
+  const r = await deskCoreQuiet(a.tenant_id, 'salvar_agente', agentToDeskCore(a));
   // A recepção do WhatsApp herda as instruções da triagem.
-  if (a.specialty === 'triagem') await deskCoreQuiet('salvar_agente', receptionAgentToDeskCore(a));
+  if (a.specialty === 'triagem')
+    await deskCoreQuiet(a.tenant_id, 'salvar_agente', receptionAgentToDeskCore(a));
   return r;
 };
 
 /** Situação da ligação com o Desk Core, para a tela de Integrações. */
-export async function deskCoreStatus() {
+export async function deskCoreStatus(tenantId: string) {
   const cfg = deskCoreConfig();
-  const online = cfg.enabled ? await deskCoreOnline() : false;
+  const online = cfg.enabled ? await deskCoreOnline(tenantId) : false;
   let config: any = null;
-  if (online && cfg.configured) config = await deskCore('consultar_configuracao').catch(() => null);
+  if (online && cfg.configured)
+    config = await deskCore(tenantId, 'consultar_configuracao').catch(() => null);
   return {
     enabled: cfg.enabled,
     configured: cfg.configured,
@@ -138,7 +140,7 @@ export async function syncTenantToDeskCore(tenantId: string) {
     familyStyle,
     `Filas humanas da clínica: recepcao (recepção e dúvidas gerais), agenda (propostas de horário e planos de encaminhamento), convenios (documentos e convênios), clinica (coordenação clínica: dúvidas clínicas, trocas de profissional), auditoria, financeiro. Na decisão use o código da fila em destination; o motivo CLINICAL_REVIEW da clínica corresponde a SPECIALIST_REVIEW aqui.`,
   ].join('\n\n');
-  await deskCore('atualizar_configuracao', {
+  await deskCore(tenantId, 'atualizar_configuracao', {
     nome: tenant.name,
     persona: personaWithReception(persona),
     estilo: {
@@ -167,7 +169,7 @@ export async function syncTenantToDeskCore(tenantId: string) {
   const [settingsRow] = await query('SELECT value FROM clinic_settings WHERE tenant_id=$1', [
     tenantId,
   ]);
-  await deskCoreInactivity({
+  await deskCoreInactivity(tenantId, {
     ...defaultSettings.ai_inactivity,
     ...(settingsRow?.value?.ai_inactivity || {}),
   });
@@ -176,11 +178,11 @@ export async function syncTenantToDeskCore(tenantId: string) {
     'SELECT DISTINCT ON (code) code,name FROM service_queues WHERE tenant_id=$1 AND active=true ORDER BY code,sort_order',
     [tenantId],
   );
-  for (const q of queues) await deskCore('salvar_fila', { codigo: q.code, nome: q.name });
-  await deskCore('atualizar_configuracao', {
+  for (const q of queues) await deskCore(tenantId, 'salvar_fila', { codigo: q.code, nome: q.name });
+  await deskCore(tenantId, 'atualizar_configuracao', {
     fila_padrao: queues.some((q) => q.code === 'recepcao') ? 'recepcao' : (queues[0]?.code ?? null),
   });
-  await deskCore('salvar_fila', {
+  await deskCore(tenantId, 'salvar_fila', {
     codigo: 'atendimento',
     nome: 'Atendimento humano',
     ativa: false,
@@ -190,13 +192,14 @@ export async function syncTenantToDeskCore(tenantId: string) {
     "SELECT name,specialty,instructions,knowledge,enabled,confidence_threshold,use_scenarios FROM agents WHERE tenant_id=$1 AND archived_at IS NULL ORDER BY (specialty='triagem') DESC,name",
     [tenantId],
   );
-  for (const a of agents) await deskCore('salvar_agente', agentToDeskCore(a));
+  for (const a of agents) await deskCore(tenantId, 'salvar_agente', agentToDeskCore(a));
   await deskCore(
+    tenantId,
     'salvar_agente',
     receptionAgentToDeskCore(agents.find((a) => a.specialty === 'triagem' && a.enabled)),
   );
   if (!agents.some((a) => a.specialty === 'triagem'))
-    await deskCore('salvar_agente', {
+    await deskCore(tenantId, 'salvar_agente', {
       codigo: 'triagem',
       nome: 'Acolhimento e triagem',
       instrucoes: 'Sem uso: a clínica não tem agente de triagem.',
@@ -207,19 +210,19 @@ export async function syncTenantToDeskCore(tenantId: string) {
     "SELECT id,title,situation,guidance,example,avoid,tags,triggers,agent_specialties,test_message,expected_action,expected_destination,status FROM ai_scenarios WHERE tenant_id=$1 AND status<>'ARCHIVED'",
     [tenantId],
   );
-  for (const s of scenarios) await deskCore('salvar_cenario', scenarioToDeskCore(s));
+  for (const s of scenarios) await deskCore(tenantId, 'salvar_cenario', scenarioToDeskCore(s));
 
   const origin = (process.env.APP_ORIGIN || 'http://localhost:3005').replace(/\/$/, '');
-  await deskCore('salvar_servidor_ferramentas', {
+  await deskCore(tenantId, 'salvar_servidor_ferramentas', {
     nome: 'integrar',
     url: origin + '/api/desk-core/mcp',
     segredo: cfg.toolsSecret,
   });
-  await deskCore('salvar_webhook', {
+  await deskCore(tenantId, 'salvar_webhook', {
     url: origin + '/api/desk-core/eventos',
     segredo: cfg.webhookSecret,
   });
-  const test = await deskCore('testar_servidor_ferramentas', { nome: 'integrar' }).catch(
+  const test = await deskCore(tenantId, 'testar_servidor_ferramentas', { nome: 'integrar' }).catch(
     (e: Error) => ({ ok: false, erro: e.message }),
   );
   return {

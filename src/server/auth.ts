@@ -64,7 +64,7 @@ export async function login(req: NextRequest, input: unknown) {
     tenant_id: string;
     unit_ids: string[];
   }>(
-    "SELECT u.id,u.password_hash,u.must_change_password,m.tenant_id,m.unit_ids FROM users u JOIN memberships m ON m.user_id=u.id AND m.active=true WHERE lower(u.email)=$1 ORDER BY m.role='ADMIN' DESC LIMIT 1",
+    "SELECT u.id,u.password_hash,u.must_change_password,m.tenant_id,m.unit_ids FROM users u JOIN memberships m ON m.user_id=u.id AND m.active=true WHERE lower(u.email)=$1 ORDER BY m.role='ADMIN' DESC,m.created_at,m.tenant_id LIMIT 1",
     [d.email],
   );
   // verifyPassword executa o scrypt mesmo sem usuário, para não revelar quais e-mails existem pelo tempo de resposta.
@@ -110,7 +110,56 @@ export async function profile(ctx: Context) {
     'SELECT id,name FROM units WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY name',
     [ctx.tenantId, ctx.unitIds],
   );
-  return { ...u, role_name: roleNames[u.role] || u.role, units };
+  const clinics = await query<{ id: string; name: string; role: string }>(
+    `SELECT t.id,t.name,m.role FROM memberships m JOIN tenants t ON t.id=m.tenant_id
+     WHERE m.user_id=$1 AND m.active AND t.demo_admin_user_id IS NULL
+       AND EXISTS (SELECT 1 FROM units u WHERE u.tenant_id=t.id AND u.active AND u.id=ANY(m.unit_ids))
+     ORDER BY t.name,t.id`,
+    [ctx.userId],
+  );
+  return {
+    ...u,
+    role_name: roleNames[u.role] || u.role,
+    units,
+    tenant_id: ctx.tenantId,
+    clinics: clinics.map((clinic) => ({ ...clinic, role_name: roleNames[clinic.role] })),
+  };
+}
+
+export async function switchClinic(req: NextRequest, ctx: Context, input: unknown) {
+  const { tenantId } = z.object({ tenantId: z.uuid() }).strict().parse(input);
+  if (ctx.mustChangePassword)
+    throw new ApiError(403, 'Defina sua senha antes de trocar de clínica.');
+  if (tenantId === ctx.tenantId) return NextResponse.json({ ok: true });
+  const session = await transaction(async (c) => {
+    const {
+      rows: [target],
+    } = await c.query(
+      `SELECT m.tenant_id FROM memberships m JOIN tenants t ON t.id=m.tenant_id
+       WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.active AND t.demo_admin_user_id IS NULL
+         AND EXISTS (SELECT 1 FROM units u WHERE u.tenant_id=t.id AND u.active AND u.id=ANY(m.unit_ids))
+       FOR SHARE OF m`,
+      [tenantId, ctx.userId],
+    );
+    if (!target) throw new ApiError(403, 'Clínica indisponível para esta conta.');
+    const {
+      rows: [source],
+    } = await c.query(
+      `UPDATE sessions SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND tenant_id=$3
+       AND method='PASSWORD' AND revoked_at IS NULL AND expires_at>now() RETURNING expires_at`,
+      [ctx.sessionId, ctx.userId, ctx.tenantId],
+    );
+    if (!source) throw new ApiError(401, 'Entre novamente para trocar de clínica.');
+    const next = await issueSession(c, req, tenantId, ctx.userId, 'PASSWORD');
+    await c.query('UPDATE sessions SET expires_at=LEAST(expires_at,$2) WHERE id=$1', [
+      next.id,
+      source.expires_at,
+    ]);
+    await audit(c, ctx, 'auth.clinic_left', 'sessions', ctx.sessionId, null);
+    await audit(c, { ...ctx, tenantId }, 'auth.clinic_entered', 'sessions', next.id, null);
+    return next;
+  });
+  return setCookies(NextResponse.json({ ok: true }), session.access, session.refresh, session.csrf);
 }
 
 const optional = (max: number) =>
@@ -175,10 +224,12 @@ export async function changePassword(ctx: Context, input: unknown) {
   }
   const next = await hashPassword(d.password);
   return transaction(async (c) => {
-    await c.query(
-      'UPDATE users SET password_hash=$2,password_changed_at=now(),must_change_password=false,updated_at=now() WHERE id=$1',
-      [ctx.userId, next],
+    const changed = await c.query(
+      'UPDATE users SET password_hash=$2,password_changed_at=now(),must_change_password=false,updated_at=now() WHERE id=$1 AND password_hash IS NOT DISTINCT FROM $3',
+      [ctx.userId, next, u.password_hash],
     );
+    if (!changed.rowCount) throw new ApiError(409, 'A senha mudou durante a solicitação. Entre novamente.');
+    await c.query('UPDATE access_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL', [ctx.userId]);
     const { rowCount } = await c.query(
       'UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL',
       [ctx.userId, ctx.sessionId],

@@ -16,7 +16,7 @@ import { PaymentDialog } from '@/components/organisms/payment-dialog';
 import { RecordActions } from '@/components/organisms/record-lifecycle';
 import { RecordsTable } from '@/components/organisms/records-table';
 import { SchemaForm } from '@/components/organisms/schema-form';
-import { useWorkspaceContext } from '@/components/templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
 
 // Contas a pagar e a receber (baixa manual) e controle de estoque de materiais.
@@ -99,6 +99,7 @@ const movementSchema = z.object({
 
 export function FinancePage() {
   const { meta, role, unitId, lookupsReady, notifyChange } = useWorkspaceContext();
+  const canWrite = useSectionWrite('financeiro');
   const add = useNotices((s) => s.add);
   const [tab, setTab] = useState<Tab>('ledger');
   const records = useRecords(tab);
@@ -128,7 +129,7 @@ export function FinancePage() {
               Exportar página CSV
             </Button>
           )}
-          {meta.financial && (
+          {canWrite && meta.financial && (
             <Button
               disabled={!lookupsReady || records.loading}
               onClick={() => setEditor({ resource: tab })}
@@ -156,7 +157,7 @@ export function FinancePage() {
       <RecordsTable
         records={records}
         columns={tab === 'ledger' ? ledgerColumns : inventoryColumns}
-        onRow={tab === 'ledger' ? setPayment : setMovement}
+        onRow={canWrite ? (tab === 'ledger' ? setPayment : setMovement) : undefined}
       />
 
       {payment && (

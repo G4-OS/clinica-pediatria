@@ -1,3 +1,5 @@
+import { assertModuleAccess } from '@/lib/account-permissions';
+import { canReadModule } from '@/lib/request-permissions';
 import { megabytes } from '@/lib/clinic-rules';
 import { tenantRules } from './clinic-rules';
 import { randomUUID, createHash } from 'node:crypto';
@@ -31,7 +33,10 @@ export async function sandboxConversation(
   permit(ctx, receptionRoles);
   const conv = await scopeRow(c, ctx, 'conversations', z.uuid().parse(id), lock);
   if (!conv.sandbox || conv.deleted_at) throw new ApiError(404, 'Sessão Sandbox não encontrada.');
-  if (conv.include_clinical_context && conv.patient_id) await clinicalAccess(ctx, conv.patient_id);
+  if (conv.include_clinical_context && conv.patient_id) {
+    assertModuleAccess(ctx, ['pacientes'], false);
+    await clinicalAccess(ctx, conv.patient_id);
+  }
   return conv;
 }
 export async function ensureQueues(c: import('pg').PoolClient, tenantId: string, unitId: string) {
@@ -45,13 +50,13 @@ export async function listSandbox(ctx: Context, unitId: string) {
   assertUnit(ctx, unitId);
   const config = aiConfiguration();
   const [worker] = deskCoreEnabled()
-    ? [{ online: await deskCoreOnline() }]
+    ? [{ online: await deskCoreOnline(ctx.tenantId).catch(() => false) }]
     : await query(
         "SELECT EXISTS(SELECT 1 FROM worker_heartbeats WHERE last_seen>now()-interval '30 seconds') AS online",
       );
   const data = await query(
     `SELECT c.id,c.guardian,c.patient_id,c.ai_mode,c.version,c.created_at,c.summary,c.queue_id,q.name AS queue_name,ar.status AS run_status FROM conversations c LEFT JOIN service_queues q ON q.id=c.queue_id AND q.tenant_id=c.tenant_id LEFT JOIN LATERAL(SELECT status FROM agent_runs WHERE tenant_id=c.tenant_id AND conversation_id=c.id ORDER BY created_at DESC LIMIT 1)ar ON true WHERE c.tenant_id=$1 AND c.unit_id=$2 AND c.sandbox=true AND c.deleted_at IS NULL AND (c.include_clinical_context=false OR $3::boolean) ORDER BY c.created_at DESC LIMIT 100`,
-    [ctx.tenantId, unitId, clinicRoles.includes(ctx.role)],
+    [ctx.tenantId, unitId, clinicRoles.includes(ctx.role) && canReadModule(ctx, 'pacientes')],
   );
   return {
     data,
@@ -79,6 +84,7 @@ export async function createSandbox(ctx: Context, input: unknown) {
     .parse(input);
   assertUnit(ctx, d.unit_id);
   if (d.include_clinical_context) {
+    assertModuleAccess(ctx, ['pacientes'], false);
     if (!d.patient_id) throw new ApiError(422, 'Vincule um paciente antes de incluir prontuário.');
     await clinicalAccess(ctx, d.patient_id);
   }
@@ -237,8 +243,9 @@ export async function humanSandboxMessage(ctx: Context, id: string, input: unkno
     await audit(c, ctx, 'sandbox.human_message', 'conversations', id, conv.unit_id, {
       direction: d.direction,
     });
-    if (d.direction === 'OUTBOUND') await deskCoreTeamMessage(id, d.content, ctx.name);
-    else await deskCoreFamilyMessage(id, d.content, d.request_id);
+    if (d.direction === 'OUTBOUND')
+      await deskCoreTeamMessage(ctx.tenantId, id, d.content, ctx.name);
+    else await deskCoreFamilyMessage(ctx.tenantId, id, d.content, d.request_id);
     return message;
   });
 }
@@ -427,10 +434,10 @@ export async function controlSandbox(ctx: Context, id: string, input: unknown) {
     await audit(c, ctx, 'sandbox.' + d.action, 'conversations', id, conv.unit_id);
     return row;
   }).then(async (row) => {
-    if (d.action === 'takeover') await deskCoreTakeOver(id, ctx.name);
+    if (d.action === 'takeover') await deskCoreTakeOver(ctx.tenantId, id, ctx.name);
     else {
-      await deskCoreGiveBack(id);
-      if (d.action === 'reset') await deskCoreReset(id);
+      await deskCoreGiveBack(ctx.tenantId, id);
+      if (d.action === 'reset') await deskCoreReset(ctx.tenantId, id);
     }
     return row;
   });
@@ -450,7 +457,7 @@ export async function deleteSandbox(ctx: Context, id: string) {
     await audit(c, ctx, 'sandbox.deleted', 'conversations', id, conv.unit_id);
     return { deleted: true };
   }).then(async (r) => {
-    await deskCoreClose(id, 'Sessão excluída na Integrar.');
+    await deskCoreClose(ctx.tenantId, id, 'Sessão excluída na Integrar.');
     return r;
   });
 }

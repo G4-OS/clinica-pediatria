@@ -1,4 +1,6 @@
+import { ApiError } from '@/lib/errors';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { assertDeskCoreTenant } from './tenant';
 import { query, transaction } from '@/lib/db';
 import { tenantSpecialties } from '@/server/specialties';
 import { deskCoreConfig } from './client';
@@ -46,6 +48,8 @@ export async function handleDeskCoreEvent(req: Request) {
   try {
     await applyEvent(ev);
   } catch (e) {
+    seen.delete(ev.id);
+    if (e instanceof ApiError) return Response.json({ error: e.message }, { status: e.status });
     console.error('[desk-core-webhook]', ev.event, (e as Error).message);
     return Response.json({ error: 'Falha ao aplicar o evento.' }, { status: 500 });
   }
@@ -58,6 +62,7 @@ export async function applyEvent(ev: DeskCoreEvent) {
   const ctx = ev.conversation.context || {};
   const conversationId = /^integrar:(.+)$/.exec(ev.conversation.external_ref)?.[1];
   if (!conversationId || !ctx.tenant_id) return;
+  await assertDeskCoreTenant(ctx.tenant_id);
   if (ev.event === 'execucao.falhou') {
     await query(
       "UPDATE agent_runs SET status='FAILED',error_code=$3,error_message=$4,finished_at=now() WHERE tenant_id=$1 AND conversation_id=$2 AND provider='desk-core' AND status IN('QUEUED','RUNNING') AND (lease_id=$5 OR lease_id IS NULL)",

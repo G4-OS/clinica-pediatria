@@ -38,6 +38,8 @@ export function EntityEditor({
 }) {
   const add = useNotices((s) => s.add);
   const { meta } = useWorkspaceContext();
+  const access = meta.user.modulePermissions;
+  const editRates = !access || access.financeiro === 'write' || access.repasses === 'write';
   const [selectedUnit, setSelectedUnit] = useState<string>(entity?.unit_id || unitId);
   const [otherRooms, setOtherRooms] = useState<{ unit: string; rooms: Entity[] }>({
     unit: '',
@@ -291,8 +293,16 @@ export function EntityEditor({
         hint: 'Separe os nomes por vírgula. O provisionamento de contas é feito em cada sistema externo.',
       },
     ];
+    if (!editRates)
+      fields = fields.filter(
+        (field) => field.name !== 'hourly_rate' && field.name !== 'metadata.session_rate_30',
+      );
+    if (access && access.usuarios !== 'write')
+      fields = fields.filter(
+        (field) => field.name !== 'registration.modules' && field.name !== 'registration.systems',
+      );
     defaults = {
-      unit_id: unitId,
+      unit_id: entity?.unit_id || unitId,
       name: entity?.name || '',
       specialty: entity?.specialty || '',
       room_id: entity?.room_id || '',
@@ -303,7 +313,7 @@ export function EntityEditor({
         ...entity?.registration,
       },
       contract: entity?.contract || 'PJ',
-      hourly_rate: entity?.hourly_rate ?? '',
+      hourly_rate: editRates ? (entity?.hourly_rate ?? '') : 0,
       competencies: entity?.competencies || [],
       metadata: {
         session_rate_30: 0,
@@ -668,6 +678,10 @@ export function EntityEditor({
         }
         onSubmit={async (data) => {
           const { change_reason, ...record } = data;
+          if (resource === 'professionals' && entity && !editRates) {
+            delete record.hourly_rate;
+            delete record.metadata.session_rate_30;
+          }
           if (entity)
             await patch(resource + '/' + entity.id, {
               version: entity.version,

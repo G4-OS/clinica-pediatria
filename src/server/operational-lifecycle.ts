@@ -1,3 +1,4 @@
+import { assertModuleAccess } from '@/lib/account-permissions';
 import { unitTimezone } from './clinic-rules';
 import { formatDateTime } from '@/lib/timezone';
 import { z } from 'zod';
@@ -38,6 +39,7 @@ export async function restoreVersion(ctx: Context, input: unknown) {
     })
     .strict()
     .parse(input);
+  assertModuleAccess(ctx, [d.resource === 'agents' ? 'agentes' : 'configuracoes'], true);
   const [v] = await query(
     'SELECT snapshot FROM record_versions WHERE tenant_id=$1 AND entity_type=$2 AND entity_id=$3 AND version=$4',
     [ctx.tenantId, d.resource, d.id, d.version],
@@ -71,6 +73,7 @@ export async function archiveRecord(ctx: Context, input: unknown) {
     })
     .strict()
     .parse(input);
+  assertModuleAccess(ctx, [d.resource === 'agents' ? 'agentes' : 'configuracoes'], true);
   if (d.archived && !d.reason) throw new ApiError(422, 'Explique o motivo do arquivamento.');
   const table = d.resource === 'agents' ? 'agents' : 'assessment_models';
   return transaction(async (c) => {

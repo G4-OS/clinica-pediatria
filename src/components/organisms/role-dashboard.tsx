@@ -29,6 +29,8 @@ export function RoleDashboard({ stats, role }: { stats: any; role: string }) {
   const { arrival_window_minutes } = useClinicRules();
   const a = stats.appointments,
     c = stats.controls;
+  const visible = (section: string) =>
+    !stats.visibleSections || stats.visibleSections.includes(section);
   let cards: Metric[] = [];
   if (role === 'RECEPTION')
     cards = [
@@ -195,89 +197,103 @@ export function RoleDashboard({ stats, role }: { stats: any; role: string }) {
   return (
     <>
       <div className="metrics operational-metrics">
-        {cards.map((m) => (
-          <Link href={m.href} className="metric-link" key={m.title}>
-            <MetricCard {...m} />
-          </Link>
-        ))}
+        {cards
+          .filter((m) => visible(m.href.slice(1).split(/[?#]/)[0]))
+          .map((m) => (
+            <Link href={m.href} className="metric-link" key={m.title}>
+              <MetricCard {...m} />
+            </Link>
+          ))}
       </div>
       {['ADMIN', 'MANAGEMENT', 'RECEPTION'].includes(role) && (
         <div className="dashboard-columns">
-          <div className="card chart-card">
-            <div className="actions between">
-              <h2>Atendimentos por dia</h2>
-              <div className="agenda-legend">
-                <span>
-                  <i className="legend-dot completed" />
-                  Sessões
-                </span>
-                <span>
-                  <i className="legend-dot absent" />
-                  Faltas
-                </span>
+          {visible('agenda') && (
+            <div className="card chart-card">
+              <div className="actions between">
+                <h2>Atendimentos por dia</h2>
+                <div className="agenda-legend">
+                  <span>
+                    <i className="legend-dot completed" />
+                    Sessões
+                  </span>
+                  <span>
+                    <i className="legend-dot absent" />
+                    Faltas
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="bar-chart">
-              {stats.daily.map((d: any) => (
-                <div className="bar-group" key={d.day}>
-                  <strong>{d.count}</strong>
-                  <div
-                    className="bar-stack"
-                    style={{
-                      height: Math.max(
-                        8,
-                        (d.count / Math.max(1, ...stats.daily.map((v: any) => v.count))) * 180,
-                      ),
-                    }}
-                  >
+              <div className="bar-chart">
+                {stats.daily.map((d: any) => (
+                  <div className="bar-group" key={d.day}>
+                    <strong>{d.count}</strong>
                     <div
-                      className="bar-regular"
-                      style={{ flex: Math.max(0, d.count - d.absent) }}
-                    />
-                    <div className="bar-absent" style={{ flex: d.absent }} />
+                      className="bar-stack"
+                      style={{
+                        height: Math.max(
+                          8,
+                          (d.count / Math.max(1, ...stats.daily.map((v: any) => v.count))) * 180,
+                        ),
+                      }}
+                    >
+                      <div
+                        className="bar-regular"
+                        style={{ flex: Math.max(0, d.count - d.absent) }}
+                      />
+                      <div className="bar-absent" style={{ flex: d.absent }} />
+                    </div>
+                    <small>{d.day}</small>
                   </div>
-                  <small>{d.day}</small>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-          <div className="card">
-            <h2>Alertas de controle</h2>
-            <Link className="alert-card amber" href="/guias">
-              <KeyRound size={20} />
-              <div>
-                <strong>{c.credits} créditos de sessão</strong>
-                <p>Repor antes de mudanças ou término do plano.</p>
-              </div>
-              <ArrowUpRight size={17} />
-            </Link>
-            <Link className="alert-card neutral" href="/guias">
-              <ShieldCheck size={20} />
-              <div>
-                <strong>{c.contested} atendimentos contestados</strong>
-                <p>Faturamento e repasse bloqueados para revisão.</p>
-              </div>
-              <ArrowUpRight size={17} />
-            </Link>
-            <Link className="alert-card green" href="/atendimento#filas">
-              <MessageCircle size={20} />
-              <div>
-                <strong>{c.human_queue} conversas para a equipe</strong>
-                <p>Histórico e resumo dos encaminhamentos.</p>
-              </div>
-              <ArrowUpRight size={17} />
-            </Link>
-            {role !== 'RECEPTION' && (
-              <Link className="alert-card amber" href="/profissionais">
-                <Wallet size={20} />
-                <div>
-                  <strong>{c.pj_pending} PJ com documentos pendentes</strong>
-                  <p>Conferir CNPJ e conta PJ antes da aprovação.</p>
-                </div>
-                <ArrowUpRight size={17} />
-              </Link>
-            )}
-          </div>
+          )}
+          {(visible('guias') ||
+            visible('atendimento') ||
+            (role !== 'RECEPTION' && visible('profissionais'))) && (
+            <div className="card">
+              <h2>Alertas de controle</h2>
+              {visible('guias') && (
+                <>
+                  <Link className="alert-card amber" href="/guias">
+                    <KeyRound size={20} />
+                    <div>
+                      <strong>{c.credits} créditos de sessão</strong>
+                      <p>Repor antes de mudanças ou término do plano.</p>
+                    </div>
+                    <ArrowUpRight size={17} />
+                  </Link>
+                  <Link className="alert-card neutral" href="/guias">
+                    <ShieldCheck size={20} />
+                    <div>
+                      <strong>{c.contested} atendimentos contestados</strong>
+                      <p>Faturamento e repasse bloqueados para revisão.</p>
+                    </div>
+                    <ArrowUpRight size={17} />
+                  </Link>
+                </>
+              )}
+              {visible('atendimento') && (
+                <Link className="alert-card green" href="/atendimento#filas">
+                  <MessageCircle size={20} />
+                  <div>
+                    <strong>{c.human_queue} conversas para a equipe</strong>
+                    <p>Histórico e resumo dos encaminhamentos.</p>
+                  </div>
+                  <ArrowUpRight size={17} />
+                </Link>
+              )}
+              {role !== 'RECEPTION' && visible('profissionais') && (
+                <Link className="alert-card amber" href="/profissionais">
+                  <Wallet size={20} />
+                  <div>
+                    <strong>{c.pj_pending} PJ com documentos pendentes</strong>
+                    <p>Conferir CNPJ e conta PJ antes da aprovação.</p>
+                  </div>
+                  <ArrowUpRight size={17} />
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       )}
       {stats.financial && (

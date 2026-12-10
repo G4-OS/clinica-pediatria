@@ -1,3 +1,10 @@
+import { assertLinkedAccountManageable } from './users';
+import { assertModuleAccess } from '@/lib/account-permissions';
+import {
+  documentSection,
+  canAccessProfessionalFinance,
+  restrictProfessionalFields,
+} from '@/lib/request-permissions';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { query, transaction } from '@/lib/db';
@@ -76,9 +83,10 @@ export async function recordHistory(ctx: Context, type: string, id: string) {
     return row;
   });
   const rows = await query(
-    'SELECT v.version,v.snapshot,v.reason,v.created_at,u.name AS author FROM record_versions v LEFT JOIN users u ON u.id=v.created_by WHERE v.tenant_id=$1 AND v.entity_type=$2 AND v.entity_id=$3 ORDER BY v.version',
-    [ctx.tenantId, t, id],
+    "SELECT v.version,v.snapshot,v.reason,v.created_at,u.name AS author FROM record_versions v LEFT JOIN users u ON u.id=v.created_by WHERE v.tenant_id=$1 AND v.entity_type=$2 AND v.entity_id=$3 AND (v.snapshot->>'unit_id' IS NULL OR v.snapshot->>'unit_id'=ANY($4::text[])) ORDER BY v.version",
+    [ctx.tenantId, t, id, ctx.unitIds],
   );
+  if (t === 'professionals') for (const row of rows) restrictProfessionalFields(ctx, row.snapshot);
   const flat = (o: any, prefix = ''): Record<string, unknown> =>
     Object.entries(o || {}).reduce(
       (acc, [k, v]) =>
@@ -146,7 +154,9 @@ export async function setRecordActive(ctx: Context, type: string, id: string, in
     const row = await scopeRow(c, ctx, t, id, true);
     if (d.version && row.version !== d.version)
       throw new ApiError(409, 'O cadastro mudou. Atualize antes de continuar.');
-    if (row.active === d.active) return row;
+    if (row.active === d.active)
+      return t === 'professionals' ? restrictProfessionalFields(ctx, row) : row;
+    if (t === 'professionals') await assertLinkedAccountManageable(c, ctx, row.metadata?.user_id);
     await ensureBaseline(c, ctx, t, row);
     let extra = '';
     if (t === 'rooms' && !d.active) {
@@ -252,6 +262,7 @@ export async function setRecordActive(ctx: Context, type: string, id: string, in
       updated.unit_id || null,
       { reason: d.reason, extra },
     );
+    if (t === 'professionals') restrictProfessionalFields(ctx, updated);
     return { ...updated, notice: extra ? extra.slice(2) : null };
   });
 }
@@ -315,11 +326,18 @@ export async function removeDocument(ctx: Context, id: string, input: unknown) {
     const {
       rows: [doc],
     } = await c.query(
-      'SELECT id,unit_id,patient_id,professional_id,deleted_at FROM documents WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+      'SELECT id,unit_id,patient_id,professional_id,document_kind,deleted_at FROM documents WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
       [ctx.tenantId, id],
     );
     if (!doc || doc.deleted_at) throw new ApiError(404, 'Documento não encontrado.');
     assertUnit(ctx, doc.unit_id);
+    if (
+      doc.professional_id &&
+      doc.document_kind !== 'CERTIFICATE' &&
+      !canAccessProfessionalFinance(ctx, true)
+    )
+      throw new ApiError(403, 'Acesso a documentos financeiros não liberado.');
+    assertModuleAccess(ctx, [documentSection(doc.patient_id, doc.professional_id)], true);
     if (
       (
         await c.query('SELECT 1 FROM payment_events WHERE tenant_id=$1 AND document_id=$2', [

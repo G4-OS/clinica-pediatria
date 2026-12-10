@@ -1,3 +1,9 @@
+import { assertModuleAccess } from '@/lib/account-permissions';
+import {
+  assertOperationPermissions,
+  requestKindSections,
+  canAccessProfessionalFinance,
+} from '@/lib/request-permissions';
 import { unitTimezone } from './clinic-rules';
 import { formatDateTime, localDate } from '@/lib/timezone';
 import { clinicRulesSchema, weekHoursSchema } from '@/lib/clinic-rules';
@@ -40,6 +46,7 @@ export async function operation(ctx: Context, input: unknown) {
   const clean = { ...(input as Record<string, unknown>) };
   delete clean.operation;
   delete clean.unit_id;
+  assertOperationPermissions(ctx, b.operation, String(clean.kind || ''));
   if (b.operation === 'PROPOSAL_CREATE') return createProposal(ctx, b.unit_id, clean);
   if (b.operation === 'PROPOSAL_DECIDE') return decideProposal(ctx, b.unit_id, clean);
   if (b.operation === 'CONVERSATION_CONTROL') return conversationControl(ctx, b.unit_id, clean);
@@ -149,6 +156,7 @@ export async function operation(ctx: Context, input: unknown) {
         [ctx.tenantId, b.unit_id, d.request_id],
       );
       if (!r) throw new ApiError(404, 'Solicitação não encontrada.');
+      assertModuleAccess(ctx, requestKindSections(r.kind), true);
       if (r.status !== 'DRAFT') throw new ApiError(409, 'Solicitação já registrada.');
       await c.query(
         "UPDATE operation_requests SET status='SENT_MANUALLY',sent_at=now(),reference=$3 WHERE tenant_id=$1 AND id=$2",
@@ -639,7 +647,7 @@ export async function operation(ctx: Context, input: unknown) {
       return { ok: true };
     });
     // A política de inatividade roda no Desk Core: leva a configuração para lá (sem derrubar o salvamento se ele estiver fora).
-    if (d.value.ai_inactivity) await deskCoreInactivity(d.value.ai_inactivity);
+    if (d.value.ai_inactivity) await deskCoreInactivity(ctx.tenantId, d.value.ai_inactivity);
     return saved;
   }
   if (b.operation === 'UNIT_HOURS_SAVE') {
@@ -720,6 +728,8 @@ export async function operation(ctx: Context, input: unknown) {
     });
   }
   if (b.operation === 'PJ_DOCUMENTS') {
+    if (!canAccessProfessionalFinance(ctx, true))
+      throw new ApiError(403, 'A confirmação dos documentos exige permissão financeira.');
     permit(ctx, managers);
     const d = z
       .object({ professional_id: z.uuid(), confirmed: z.boolean(), reason })

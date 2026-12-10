@@ -9,12 +9,13 @@ import { PageFrame } from '@/components/organisms/page-frame';
 import { ArchiveButton, HistoryButton } from '@/components/organisms/record-lifecycle';
 import { KnowledgeBoard } from '@/components/organisms/knowledge-board';
 import { ScenarioBoard } from '@/components/organisms/scenario-board';
-import { useWorkspaceContext } from '@/components/templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
 
 // Agentes de IA da clínica (instruções versionadas) e a biblioteca de cenários de atendimento.
 export function AgentsPage() {
   const { unitId, role, lookupsReady, notifyChange } = useWorkspaceContext();
+  const canWrite = useSectionWrite('agentes');
   const agents = useRecords('agents');
   const [editor, setEditor] = useState<EditorState | null>(null);
   const showArchived = agents.filters.archived === 'true';
@@ -26,6 +27,7 @@ export function AgentsPage() {
       error={agents.error}
       onRetry={agents.reload}
       actions={
+        canWrite &&
         canManageClinic(role) && (
           <Button
             disabled={!lookupsReady || agents.loading}
@@ -77,12 +79,13 @@ export function AgentsPage() {
             <div className="actions wrap">
               <Button
                 variant="secondary"
+                disabled={!canWrite}
                 onClick={() => setEditor({ resource: 'agents', entity: agent })}
               >
                 Configurar agente
               </Button>
               <HistoryButton resource="agents" entity={agent} onRestored={notifyChange} />
-              <ArchiveButton resource="agents" entity={agent} onDone={notifyChange} />
+              {canWrite && <ArchiveButton resource="agents" entity={agent} onDone={notifyChange} />}
             </div>
           </div>
         ))}

@@ -18,7 +18,7 @@ type Conv = {
 };
 
 export async function openInDeskCore(ctx: Context, conv: Conv, agentSpecialty?: string | null) {
-  return deskCore('abrir_conversa', {
+  return deskCore(ctx.tenantId, 'abrir_conversa', {
     referencia_externa: deskCoreRef(conv.id),
     canal: conv.sandbox ? 'sandbox' : 'whatsapp',
     nome_contato: conv.guardian,
@@ -55,7 +55,7 @@ export async function sendToDeskCore(
           [ctx.tenantId, conv.id, attachmentIds],
         )
       : [];
-    const r = await deskCore('enviar_mensagem', {
+    const r = await deskCore(ctx.tenantId, 'enviar_mensagem', {
       referencia_externa: deskCoreRef(conv.id),
       texto: text,
       id_requisicao: runId,
@@ -97,9 +97,11 @@ export async function sendToDeskCore(
  * Nova tentativa de uma mensagem que o Desk Core já recebeu (a execução anterior falhou lá dentro):
  * pede ao Desk Core para responder de novo a última mensagem, sem reenviar o texto.
  */
-export async function retryInDeskCore(conversationId: string, runId: string) {
+export async function retryInDeskCore(tenantId: string, conversationId: string, runId: string) {
   try {
-    const r = await deskCore('reprocessar', { referencia_externa: deskCoreRef(conversationId) });
+    const r = await deskCore(tenantId, 'reprocessar', {
+      referencia_externa: deskCoreRef(conversationId),
+    });
     await query(
       "UPDATE agent_runs SET status='RUNNING',lease_id=$2,started_at=now(),attempts=1 WHERE id=$1 AND status='QUEUED'",
       [runId, r.execucao_id],
@@ -123,58 +125,84 @@ export async function sweepStaleDeskCoreRuns(tenantId: string) {
   );
 }
 
-export const deskCoreTeamMessage = (conversationId: string, text: string, who: string) =>
-  deskCoreQuiet('registrar_mensagem_equipe', {
+export const deskCoreTeamMessage = (
+  tenantId: string,
+  conversationId: string,
+  text: string,
+  who: string,
+) =>
+  deskCoreQuiet(tenantId, 'registrar_mensagem_equipe', {
     referencia_externa: deskCoreRef(conversationId),
     texto: text,
     atendente: who,
   });
-export const deskCoreFamilyMessage = (conversationId: string, text: string, requestId: string) =>
-  deskCoreQuiet('enviar_mensagem', {
+export const deskCoreFamilyMessage = (
+  tenantId: string,
+  conversationId: string,
+  text: string,
+  requestId: string,
+) =>
+  deskCoreQuiet(tenantId, 'enviar_mensagem', {
     referencia_externa: deskCoreRef(conversationId),
     texto: text,
     id_requisicao: requestId,
     aguardar_resposta: false,
   });
-export const deskCoreTakeOver = (conversationId: string, who: string, queueCode?: string | null) =>
-  deskCoreQuiet('assumir_conversa', {
+export const deskCoreTakeOver = (
+  tenantId: string,
+  conversationId: string,
+  who: string,
+  queueCode?: string | null,
+) =>
+  deskCoreQuiet(tenantId, 'assumir_conversa', {
     referencia_externa: deskCoreRef(conversationId),
     atendente: who,
     ...(queueCode ? { fila: queueCode } : {}),
   });
-export const deskCoreGiveBack = (conversationId: string) =>
-  deskCoreQuiet('devolver_para_ia', {
+export const deskCoreGiveBack = (tenantId: string, conversationId: string) =>
+  deskCoreQuiet(tenantId, 'devolver_para_ia', {
     referencia_externa: deskCoreRef(conversationId),
     responder_agora: false,
   });
-export const deskCoreReset = (conversationId: string) =>
-  deskCoreQuiet('reiniciar_contexto', { referencia_externa: deskCoreRef(conversationId) });
-export const deskCoreTransfer = (conversationId: string, queueCode: string, reason: string) =>
-  deskCoreQuiet('transferir_conversa', {
+export const deskCoreReset = (tenantId: string, conversationId: string) =>
+  deskCoreQuiet(tenantId, 'reiniciar_contexto', {
+    referencia_externa: deskCoreRef(conversationId),
+  });
+export const deskCoreTransfer = (
+  tenantId: string,
+  conversationId: string,
+  queueCode: string,
+  reason: string,
+) =>
+  deskCoreQuiet(tenantId, 'transferir_conversa', {
     referencia_externa: deskCoreRef(conversationId),
     fila: queueCode,
     motivo: reason,
   });
 /** Encerramento pela equipe: por padrão a demanda foi resolvida; o motivo vai como texto curto. */
 export const deskCoreClose = (
+  tenantId: string,
   conversationId: string,
   reason?: string,
   outcome: 'RESOLVED' | 'ABANDONED' | 'REDIRECTED' | 'SPAM' | 'OTHER' = 'RESOLVED',
 ) =>
-  deskCoreQuiet('encerrar_conversa', {
+  deskCoreQuiet(tenantId, 'encerrar_conversa', {
     referencia_externa: deskCoreRef(conversationId),
     desfecho: outcome,
     ...(reason ? { motivo: reason.slice(0, 200) } : {}),
   });
 
 /** Política de inatividade da clínica → configuração do Desk Core (chamado ao salvar e no desk-core:sync). */
-export const deskCoreInactivity = (s: {
-  enabled: boolean;
-  reminder_minutes: number;
-  reminder_text: string;
-  close_minutes: number;
-}) =>
-  deskCoreQuiet('atualizar_configuracao', {
+export const deskCoreInactivity = (
+  tenantId: string,
+  s: {
+    enabled: boolean;
+    reminder_minutes: number;
+    reminder_text: string;
+    close_minutes: number;
+  },
+) =>
+  deskCoreQuiet(tenantId, 'atualizar_configuracao', {
     inatividade: s.enabled
       ? {
           lembrete_minutos: s.reminder_minutes,

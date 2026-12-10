@@ -155,9 +155,9 @@ export async function deliverSoon(id: string) {
 export async function emailOutbox(ctx: Context) {
   permit(ctx, managers);
   const data = await query(
-    `SELECT id,kind,to_email,to_name,subject,CASE WHEN status='SIMULATED' THEN body END AS body,status,attempts,last_error,created_at,sent_at
+    `SELECT id,kind,to_email,to_name,subject,CASE WHEN status='SIMULATED' AND (kind NOT IN('PASSWORD_RESET','INVITE') OR ($2 AND NOT EXISTS(SELECT 1 FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.email=to_email AND m.tenant_id<>$1))) THEN body END AS body,status,attempts,last_error,created_at,sent_at
      FROM email_outbox WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`,
-    [ctx.tenantId],
+    [ctx.tenantId, ctx.role === 'ADMIN' && !ctx.modulePermissions && ctx.allUnits !== false],
   );
   return { status: mailStatus(), data };
 }

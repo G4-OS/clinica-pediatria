@@ -6,6 +6,7 @@ import { api, post, fetchAll } from '@/lib/client';
 import { labels } from '@/lib/schemas';
 import { currency, type Entity } from '@/lib/types';
 import { useNotices } from '@/stores/workspace';
+import { useWorkspaceContext } from '../templates/workspace-context';
 import { Dialog } from '../molecules/dialog';
 import { Button } from '../atoms/button';
 import { Badge } from '../atoms/badge';
@@ -33,8 +34,17 @@ export function ProfessionalRecord({
     [destinations, setDestinations] = useState<Entity[]>([]),
     [kind, setKind] = useState('CERTIFICATE'),
     [uploading, setUploading] = useState(false);
+  const { meta } = useWorkspaceContext();
+  const mayWrite =
+    !meta.user.modulePermissions || meta.user.modulePermissions.profissionais === 'write';
+  const writeFinancial =
+    meta.financial &&
+    (!meta.user.modulePermissions ||
+      meta.user.modulePermissions.repasses === 'write' ||
+      meta.user.modulePermissions.financeiro === 'write');
   const add = useNotices((s) => s.add),
-    manager = ['ADMIN', 'MANAGEMENT'].includes(role);
+    managerRole = ['ADMIN', 'MANAGEMENT'].includes(role),
+    manager = managerRole && mayWrite;
   async function load() {
     try {
       setRecord(await api('professionals/' + professional.id));
@@ -83,6 +93,7 @@ export function ProfessionalRecord({
                 </Button>
               )}
               <RecordActions
+                readOnly={!mayWrite}
                 resource="professionals"
                 entity={record}
                 role={role}
@@ -98,7 +109,10 @@ export function ProfessionalRecord({
               ['summary', 'Resumo'],
               ['profile', 'Perfil de atendimento'],
               ['documents', 'Competências e documentos'],
-              ['portfolio', 'Carteira'],
+              ...(record.future_sessions !== undefined ||
+              (Array.isArray(record.transfers) && record.transfers.length)
+                ? [['portfolio', 'Carteira']]
+                : []),
             ].map(([id, label]) => (
               <button
                 key={id}
@@ -121,10 +135,12 @@ export function ProfessionalRecord({
                   </strong>
                   <small>Faixa atendida</small>
                 </div>
-                <div>
-                  <strong>{record.caseload_count ?? 0}</strong>
-                  <small>Pacientes no histórico</small>
-                </div>
+                {record.caseload_count !== undefined && (
+                  <div>
+                    <strong>{record.caseload_count}</strong>
+                    <small>Pacientes no histórico</small>
+                  </div>
+                )}
                 {record.hourly_rate !== undefined && (
                   <div>
                     <strong>{currency(record.hourly_rate)}</strong>
@@ -132,7 +148,7 @@ export function ProfessionalRecord({
                   </div>
                 )}
               </div>
-              {manager && (
+              {managerRole && (
                 <section>
                   <h3>Dados cadastrais</h3>
                   {record.registration ? (
@@ -154,7 +170,11 @@ export function ProfessionalRecord({
                       ))}
                     </dl>
                   ) : (
-                    <p>Complete os dados em Editar cadastro.</p>
+                    <p>
+                      {manager
+                        ? 'Complete os dados em Editar cadastro.'
+                        : 'Dados cadastrais pendentes.'}
+                    </p>
                   )}
                 </section>
               )}
@@ -201,7 +221,9 @@ export function ProfessionalRecord({
               </div>
             </>
           )}
-          {tab === 'profile' && <ProfessionalProfile professionalId={record.id} />}
+          {tab === 'profile' && (
+            <ProfessionalProfile professionalId={record.id} readOnly={!mayWrite} />
+          )}
           {tab === 'documents' && (
             <>
               <h3>Competências e comprovação</h3>
@@ -220,7 +242,7 @@ export function ProfessionalRecord({
                   </div>
                 );
               })}
-              {record.contract === 'PJ' && (
+              {record.contract === 'PJ' && meta.financial && (
                 <div className="sub-card">
                   <h3>Documentos PJ</h3>
                   <Badge
@@ -235,7 +257,7 @@ export function ProfessionalRecord({
                     Conferência manual do cartão CNPJ e da conta PJ. Não representa consulta
                     automática à Receita ou ao banco.
                   </p>
-                  {manager && (
+                  {manager && writeFinancial && (
                     <Button variant="secondary" onClick={() => setAction('pj')}>
                       {record.metadata?.pj_documents_confirmed
                         ? 'Revisar documentação PJ'
@@ -255,8 +277,8 @@ export function ProfessionalRecord({
                       onChange={(e) => setKind(e.target.value)}
                     >
                       <option value="CERTIFICATE">Certificado de competência</option>
-                      <option value="CNPJ">Cartão CNPJ</option>
-                      <option value="BANK">Comprovante de conta PJ</option>
+                      {writeFinancial && <option value="CNPJ">Cartão CNPJ</option>}
+                      {writeFinancial && <option value="BANK">Comprovante de conta PJ</option>}
                     </select>
                   </label>
                   <label className="field">
@@ -305,7 +327,7 @@ export function ProfessionalRecord({
                   <a className="button secondary" href={'/api/documents/' + d.id}>
                     Baixar PDF
                   </a>
-                  {['ADMIN', 'MANAGEMENT'].includes(role) && (
+                  {manager && (writeFinancial || d.document_kind === 'CERTIFICATE') && (
                     <RemoveDocumentButton doc={d} onDone={() => void load()} />
                   )}
                 </div>
@@ -316,8 +338,10 @@ export function ProfessionalRecord({
             <>
               <h3>Carteira e transferência</h3>
               <p>
-                {record.future_sessions ?? 0} sessões futuras. O histórico clínico permanece
-                preservado e somente leitura.
+                {record.future_sessions !== undefined
+                  ? record.future_sessions + ' sessões futuras. '
+                  : ''}
+                O histórico clínico permanece preservado e somente leitura.
               </p>
               {record.transfers?.map((t: Entity) => (
                 <div className="timeline-item" key={t.id}>
@@ -328,29 +352,32 @@ export function ProfessionalRecord({
                   <small>{t.reason}</small>
                 </div>
               ))}
-              {manager && record.active && (
-                <Button
-                  variant="danger"
-                  onClick={async () => {
-                    try {
-                      const list = await fetchAll<Entity>('professionals?unit=' + unitId);
-                      setDestinations(
-                        list.data.filter(
-                          (p) =>
-                            p.active &&
-                            p.id !== professional.id &&
-                            p.specialty === record.specialty,
-                        ),
-                      );
-                      setAction('transfer');
-                    } catch (e) {
-                      setError((e as Error).message);
-                    }
-                  }}
-                >
-                  Desligar e transferir carteira
-                </Button>
-              )}
+              {manager &&
+                record.active &&
+                (!meta.user.modulePermissions ||
+                  meta.user.modulePermissions.agenda === 'write') && (
+                  <Button
+                    variant="danger"
+                    onClick={async () => {
+                      try {
+                        const list = await fetchAll<Entity>('professionals?unit=' + unitId);
+                        setDestinations(
+                          list.data.filter(
+                            (p) =>
+                              p.active &&
+                              p.id !== professional.id &&
+                              p.specialty === record.specialty,
+                          ),
+                        );
+                        setAction('transfer');
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}
+                  >
+                    Desligar e transferir carteira
+                  </Button>
+                )}
             </>
           )}
           {action === 'pj' && (

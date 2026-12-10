@@ -41,7 +41,7 @@ export async function scenariosDeployment(tenantId: string) {
     "SELECT id,title,status,version,updated_at FROM ai_scenarios WHERE tenant_id=$1 AND status<>'ARCHIVED' ORDER BY updated_at DESC",
     [tenantId],
   );
-  const remote: any[] = await deskCore('listar_cenarios', {});
+  const remote: any[] = await deskCore(tenantId, 'listar_cenarios', {});
   const byRef = new Map(
     remote.filter((r) => r.referencia_externa).map((r) => [r.referencia_externa, r]),
   );
@@ -72,7 +72,7 @@ export async function deployScenarios(tenantId: string) {
   );
   const erros: { titulo: string; erro: string }[] = [];
   for (const s of rows)
-    await deskCore('salvar_cenario', scenarioToDeskCore(s)).catch((e: Error) =>
+    await deskCore(tenantId, 'salvar_cenario', scenarioToDeskCore(s)).catch((e: Error) =>
       erros.push({ titulo: s.title, erro: e.message }),
     );
   return { implantados: rows.length - erros.length, erros };
@@ -80,9 +80,9 @@ export async function deployScenarios(tenantId: string) {
 
 /* ---------- Base de conhecimento ---------- */
 
-export async function listKnowledge() {
+export async function listKnowledge(tenantId: string) {
   requireCore();
-  const r: any = await deskCore('listar_conhecimento', {});
+  const r: any = await deskCore(tenantId, 'listar_conhecimento', {});
   return {
     documentos: (r.documentos || []).map((d: any) => ({
       origem: d.origem,
@@ -96,12 +96,15 @@ export async function listKnowledge() {
 }
 
 /** Ingere um documento (texto ou PDF em base64). O mesmo título substitui o documento anterior. */
-export async function ingestKnowledge(input: {
-  titulo: string;
-  texto?: string;
-  pdf_base64?: string;
-  agentes?: string[];
-}) {
+export async function ingestKnowledge(
+  tenantId: string,
+  input: {
+    titulo: string;
+    texto?: string;
+    pdf_base64?: string;
+    agentes?: string[];
+  },
+) {
   requireCore();
   const titulo = input.titulo?.trim();
   if (!titulo || titulo.length < 3) throw new ApiError(422, 'Dê um título ao documento.');
@@ -109,7 +112,7 @@ export async function ingestKnowledge(input: {
     throw new ApiError(422, 'Cole o texto ou envie um PDF.');
   if (input.pdf_base64 && input.pdf_base64.length > 20_000_000)
     throw new ApiError(422, 'PDF grande demais (máximo de cerca de 15 MB).');
-  const r: any = await deskCore('ingerir_conhecimento', {
+  const r: any = await deskCore(tenantId, 'ingerir_conhecimento', {
     origem: ORIGIN_PREFIX + slug(titulo),
     titulo,
     ...(input.pdf_base64 ? { pdf_base64: input.pdf_base64 } : { texto: input.texto }),
@@ -118,18 +121,18 @@ export async function ingestKnowledge(input: {
   return r;
 }
 
-export async function removeKnowledge(origem: string) {
+export async function removeKnowledge(tenantId: string, origem: string) {
   requireCore();
   if (!origem) throw new ApiError(422, 'Informe o documento.');
-  return deskCore('remover_conhecimento', { origem });
+  return deskCore(tenantId, 'remover_conhecimento', { origem });
 }
 
 /** Pergunta de teste: responde só com o que está na base e mostra os trechos usados. */
-export async function askKnowledge(pergunta: string) {
+export async function askKnowledge(tenantId: string, pergunta: string) {
   requireCore();
   if (!pergunta?.trim() || pergunta.trim().length < 3)
     throw new ApiError(422, 'Escreva a pergunta.');
-  const r: any = await deskCore('perguntar_conhecimento', { pergunta: pergunta.trim() });
+  const r: any = await deskCore(tenantId, 'perguntar_conhecimento', { pergunta: pergunta.trim() });
   return {
     resposta: r.resposta ?? null,
     encontrou: r.encontrou !== false,

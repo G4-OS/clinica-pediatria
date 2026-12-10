@@ -29,3 +29,10 @@ export function useWorkspaceContext(): WorkspaceContextValue {
   if (!value) throw new Error('useWorkspaceContext precisa estar dentro do AppShell.');
   return value;
 }
+
+/** A conta pode operar o módulo ou recebeu acesso apenas para consulta. */
+export function useSectionWrite(section: string) {
+  const { meta } = useWorkspaceContext();
+  const permissions = meta.user.modulePermissions;
+  return permissions == null || permissions[section] === 'write';
+}

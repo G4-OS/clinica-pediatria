@@ -114,12 +114,14 @@ export function RecordActions({
   entity,
   role,
   units = [],
+  readOnly = false,
   onChanged,
 }: {
   resource: Resource;
   entity: Entity;
   role: string;
   units?: { id: string; name: string }[];
+  readOnly?: boolean;
   onChanged: () => void;
 }) {
   const [dialog, setDialog] = useState<'active' | 'history' | 'transfer' | null>(null);
@@ -137,13 +139,17 @@ export function RecordActions({
         <History size={15} />
         Histórico
       </Button>
-      {resource === 'patients' && managers.includes(role) && active && units.length > 1 && (
-        <Button variant="ghost" onClick={() => setDialog('transfer')}>
-          <ArrowRightLeft size={15} />
-          Trocar de unidade
-        </Button>
-      )}
-      {canToggle && (
+      {!readOnly &&
+        resource === 'patients' &&
+        managers.includes(role) &&
+        active &&
+        units.length > 1 && (
+          <Button variant="ghost" onClick={() => setDialog('transfer')}>
+            <ArrowRightLeft size={15} />
+            Trocar de unidade
+          </Button>
+        )}
+      {!readOnly && canToggle && (
         <Button variant={active ? 'ghost' : 'secondary'} onClick={() => setDialog('active')}>
           {active ? <PowerOff size={15} /> : <Power size={15} />}
           {active ? words[resource].off : words[resource].on}

@@ -4,6 +4,7 @@ import { sharedSpecialty } from '@/lib/schemas';
 import { useState, useEffect } from 'react';
 import { api, post } from '@/lib/client';
 import { currency, dateLabel, timeLabel, type Entity } from '@/lib/types';
+import { useSectionWrite } from '../templates/workspace-context';
 import { useNotices } from '@/stores/workspace';
 import { AppointmentOperations } from './appointment-operations';
 import { requiredTokens } from '@/server/session-evidence';
@@ -21,6 +22,9 @@ export function AppointmentDetail({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const scheduleWrite = useSectionWrite('agenda');
+  const guidesWrite = useSectionWrite('guias');
+  const billingWrite = useSectionWrite('auditoria');
   const [row, setRow] = useState(initialRow),
     [tokens, setTokens] = useState(''),
     [expires, setExpires] = useState(
@@ -36,9 +40,11 @@ export function AppointmentDetail({
       row.rules || {},
       (new Date(row.ends_at).getTime() - new Date(row.starts_at).getTime()) / 60000,
     ),
-    reception = ['ADMIN', 'MANAGEMENT', 'RECEPTION'].includes(role),
-    clinical = ['ADMIN', 'MANAGEMENT', 'CLINICIAN'].includes(role),
-    auditor = ['ADMIN', 'MANAGEMENT', 'AUDIT'].includes(role);
+    frontDesk = ['ADMIN', 'MANAGEMENT', 'RECEPTION'].includes(role),
+    reception = scheduleWrite && frontDesk,
+    guides = guidesWrite && frontDesk,
+    clinical = scheduleWrite && ['ADMIN', 'MANAGEMENT', 'CLINICIAN'].includes(role),
+    auditor = billingWrite && ['ADMIN', 'MANAGEMENT', 'AUDIT'].includes(role);
   const [reason, setReason] = useState(''),
     [content, setContent] = useState(''),
     [error, setError] = useState(''),
@@ -121,6 +127,7 @@ export function AppointmentDetail({
         <label htmlFor="session-reason">Justificativa ou evidência</label>
         <textarea
           id="session-reason"
+          disabled={!reception && !clinical && !guides && !auditor}
           className="input"
           rows={3}
           value={reason}
@@ -141,7 +148,7 @@ export function AppointmentDetail({
           />
         </div>
       )}
-      {needed > 0 && reception && row.authorization_status === 'PENDING' && (
+      {needed > 0 && guides && row.authorization_status === 'PENDING' && (
         <div className="sub-card">
           <p>Esta sessão exige {needed} token(s) conferido(s) no portal.</p>
           <label className="field">
@@ -190,13 +197,13 @@ export function AppointmentDetail({
           </Button>
         )}
         {row.authorization_status === 'PENDING' &&
-          reception &&
+          guides &&
           !['CANCELLED', 'ABSENT'].includes(row.status) && (
             <Button variant="secondary" disabled={busy} onClick={() => act('authorize')}>
               Conferir autorização manual
             </Button>
           )}
-        {!row.signature_evidence && reception && !['CANCELLED', 'ABSENT'].includes(row.status) && (
+        {!row.signature_evidence && guides && !['CANCELLED', 'ABSENT'].includes(row.status) && (
           <Button variant="secondary" disabled={busy} onClick={() => act('sign')}>
             Registrar evidência da guia
           </Button>

@@ -22,7 +22,7 @@ export function PageFrame({
   onRetry?: () => void;
   children?: ReactNode;
 }) {
-  const { unitName } = useWorkspaceContext();
+  const { meta, unitName } = useWorkspaceContext();
   const { title, description } = sectionInfo[section];
   return (
     <>
@@ -30,6 +30,9 @@ export function PageFrame({
         Integrar <span>/</span> {unitName} <span>/</span> {title}
       </div>
       <PageHeader title={title} description={description} actions={actions} />
+      {meta.user.modulePermissions?.[section] === 'read' && (
+        <p className="note">Seu acesso a este módulo é de consulta.</p>
+      )}
       {error && (
         <div className="error-banner" role="alert">
           {error}

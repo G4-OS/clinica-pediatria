@@ -4049,6 +4049,40 @@ html.theme-transition *:after {
   align-self: flex-start;
   font-size: 13px;
 }
+.permissions-editor {
+  display: grid;
+  gap: 12px;
+}
+.permissions-editor h3 {
+  margin: 0;
+}
+.permissions-editor > p {
+  margin: 0;
+}
+.permission-group {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.permission-group legend {
+  padding-inline: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.permission-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+}
+.permission-row .input {
+  width: auto;
+  max-width: 60%;
+}
 .user-danger {
   margin-top: 26px;
   padding-top: 20px;

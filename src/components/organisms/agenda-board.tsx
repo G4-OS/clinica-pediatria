@@ -11,7 +11,7 @@ import { Button } from '../atoms/button';
 import { Badge } from '../atoms/badge';
 import { clock, dayRows, dayTimes, fitsDay, inBreak } from '@/lib/clinic-rules';
 import { canOperateFrontDesk } from '@/lib/navigation';
-import { useWorkspaceContext } from '../templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '../templates/workspace-context';
 import { useClinicRules } from '@/hooks/use-clinic-rules';
 import { useNotices } from '@/stores/workspace';
 import { Dialog } from '../molecules/dialog';
@@ -29,6 +29,7 @@ export function AgendaBoard({
   onOpen: (a: Entity) => void;
   onBook: (preset: Record<string, any>) => void;
 }) {
+  const canWrite = useSectionWrite('agenda');
   const rules = useClinicRules(unitId);
   const { role } = useWorkspaceContext();
   const [date, setDate] = useState(
@@ -240,6 +241,7 @@ export function AgendaBoard({
           <small>{events.length} atendimentos no período</small>
           <Button
             variant="secondary"
+            disabled={!canWrite}
             onClick={() =>
               setBlockForm({
                 professional_id: professional || '',
@@ -380,7 +382,9 @@ export function AgendaBoard({
                         {!items.length && !dayBlocks(p.id, ds).length && (
                           <button
                             className="panorama-free"
-                            disabled={!firstTime(p, ds) || !bookable(p, ds, firstTime(p, ds)!)}
+                            disabled={
+                              !canWrite || !firstTime(p, ds) || !bookable(p, ds, firstTime(p, ds)!)
+                            }
                             onClick={() =>
                               onBook({
                                 professional_id: p.id,
@@ -463,7 +467,7 @@ export function AgendaBoard({
                       return (
                         <td key={p.id}>
                           {items.map(event)}
-                          {canJoin && (
+                          {canWrite && canJoin && (
                             <button
                               className="panorama-free"
                               onClick={() =>
@@ -511,7 +515,7 @@ export function AgendaBoard({
                             ) : (
                               <button
                                 className="panorama-free"
-                                disabled={!bookable(p, date, time)}
+                                disabled={!canWrite || !bookable(p, date, time)}
                                 onClick={() =>
                                   onBook({ professional_id: p.id, local_start: date + 'T' + time })
                                 }
@@ -620,20 +624,24 @@ export function AgendaBoard({
             </strong>
           </p>
           <p className="muted">{openBlock.reason}</p>
-          <SchemaForm
-            schema={z.object({
-              reason: z.string().min(10, 'Descreva em pelo menos 10 caracteres.'),
-            })}
-            fields={[{ name: 'reason', label: 'Motivo para remover o bloqueio', type: 'textarea' }]}
-            defaults={{ reason: '' }}
-            label="Remover bloqueio"
-            onSubmit={async (d) => {
-              await post('actions/absence-cancel', { id: openBlock.id, reason: d.reason });
-              setOpenBlock(null);
-              setBlockRev((n) => n + 1);
-              add('Bloqueio removido. O horário voltou a ficar livre.');
-            }}
-          />
+          {canWrite && (
+            <SchemaForm
+              schema={z.object({
+                reason: z.string().min(10, 'Descreva em pelo menos 10 caracteres.'),
+              })}
+              fields={[
+                { name: 'reason', label: 'Motivo para remover o bloqueio', type: 'textarea' },
+              ]}
+              defaults={{ reason: '' }}
+              label="Remover bloqueio"
+              onSubmit={async (d) => {
+                await post('actions/absence-cancel', { id: openBlock.id, reason: d.reason });
+                setOpenBlock(null);
+                setBlockRev((n) => n + 1);
+                add('Bloqueio removido. O horário voltou a ficar livre.');
+              }}
+            />
+          )}
         </Dialog>
       )}
     </>

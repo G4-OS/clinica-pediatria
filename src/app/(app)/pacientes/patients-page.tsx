@@ -10,12 +10,13 @@ import { EditorHost, type EditorState } from '@/components/organisms/editor-host
 import { PageFrame } from '@/components/organisms/page-frame';
 import { PatientRecord } from '@/components/organisms/patient-record';
 import { FilterSelect, RecordsTable } from '@/components/organisms/records-table';
-import { useWorkspaceContext } from '@/components/templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
 
 // Lista de pacientes da unidade, com filtros e acesso ao prontuário.
 export function PatientsPage() {
   const { meta, role, lookups, lookupsReady, notifyChange } = useWorkspaceContext();
+  const canWrite = useSectionWrite('pacientes');
   const patients = useRecords('patients');
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [patient, setPatient] = useState<Entity | null>(null);
@@ -96,6 +97,7 @@ export function PatientsPage() {
       error={patients.error}
       onRetry={patients.reload}
       actions={
+        canWrite &&
         canOperateFrontDesk(role) && (
           <Button
             disabled={!lookupsReady || patients.loading}

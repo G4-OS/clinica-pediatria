@@ -1,4 +1,5 @@
 import { viewTimezone } from './view-timezone';
+import type { AccountPermissions } from './account-permissions';
 import type { ClinicRules } from './clinic-rules';
 export type Entity = { id: string; version: number; [key: string]: any };
 export type Collection = { data: Entity[]; total: number; page: number; limit: number };
@@ -9,6 +10,7 @@ export type Meta = {
     tenantId: string;
     userId: string;
     modules?: string[];
+    modulePermissions?: AccountPermissions | null;
     mustChangePassword?: boolean;
   };
   /** rules já combina clínica + unidade; own_hours indica horário próprio da unidade. */

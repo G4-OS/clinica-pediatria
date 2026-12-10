@@ -8,6 +8,7 @@ import type { Entity } from '@/lib/types';
 import { useNotices } from '@/stores/workspace';
 import { Button } from '../atoms/button';
 import { SchemaForm } from './schema-form';
+import { useSectionWrite } from '../templates/workspace-context';
 import { useClinicRules } from '@/hooks/use-clinic-rules';
 export function AppointmentOperations({
   row,
@@ -20,6 +21,8 @@ export function AppointmentOperations({
   onSaved: () => void;
   onClose: () => void;
 }) {
+  const schedule = useSectionWrite('agenda');
+  const guides = useSectionWrite('guias');
   const [mode, setMode] = useState('');
   const rules = useClinicRules(row.unit_id);
   const add = useNotices((s) => s.add),
@@ -40,12 +43,12 @@ export function AppointmentOperations({
   return (
     <div className="sub-card">
       <div className="actions wrap">
-        {['SCHEDULED', 'ARRIVED'].includes(row.status) && (
+        {schedule && ['SCHEDULED', 'ARRIVED'].includes(row.status) && (
           <Button variant="secondary" onClick={() => setMode('reschedule')}>
             Remarcar sessão
           </Button>
         )}
-        {row.status === 'COMPLETED' && (!row.contested_at || row.contest_resolved_at) && (
+        {guides && row.status === 'COMPLETED' && (!row.contested_at || row.contest_resolved_at) && (
           <Button variant="danger" onClick={() => setMode('contest')}>
             Registrar contestação
           </Button>

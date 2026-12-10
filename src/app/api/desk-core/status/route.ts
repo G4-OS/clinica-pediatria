@@ -7,5 +7,5 @@ export const runtime = 'nodejs';
 // Situação da ligação com o Desk Core (motor de IA separado), para a tela de Integrações.
 export const GET = route(async (_req, ctx) => {
   permit(ctx, managers);
-  return deskCoreStatus();
+  return deskCoreStatus(ctx.tenantId);
 });

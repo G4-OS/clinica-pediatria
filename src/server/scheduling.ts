@@ -1,3 +1,4 @@
+import { assertLinkedAccountManageable } from './users';
 import { z } from 'zod';
 import { capacityConflict } from '@/lib/session-capacity';
 import { professionalSpecialties, isSharedSpecialty } from './specialties';
@@ -424,6 +425,7 @@ export async function transferProfessional(ctx: Context, unit: string, input: un
         [ctx.tenantId, a.id, to.id, room.id],
       );
     }
+    await assertLinkedAccountManageable(c, ctx, from.metadata?.user_id);
     const { rows: patients } = await c.query(
       "SELECT DISTINCT patient_id FROM appointments WHERE tenant_id=$1 AND professional_id IN($2,$3) UNION SELECT id AS patient_id FROM patients WHERE tenant_id=$1 AND unit_id=$4 AND metadata->'fixed_professionals'->>$5=$2::text",
       [ctx.tenantId, from.id, to.id, unit, from.specialty],
@@ -450,11 +452,18 @@ export async function transferProfessional(ctx: Context, unit: string, input: un
       "UPDATE professionals SET active=false,registration=CASE WHEN registration IS NULL THEN NULL ELSE registration || jsonb_build_object('termination',(now() AT TIME ZONE unit_tz(tenant_id,unit_id))::date::text) END,metadata=metadata||jsonb_build_object('transferred_to',$3::text),version=version+1 WHERE tenant_id=$1 AND id=$2",
       [ctx.tenantId, from.id, to.id],
     );
-    if (from.metadata.user_id)
-      await c.query('UPDATE memberships SET active=false WHERE tenant_id=$1 AND user_id=$2', [
-        ctx.tenantId,
-        from.metadata.user_id,
-      ]);
+    if (from.metadata.user_id) {
+      const linkedUser = [ctx.tenantId, from.metadata.user_id];
+      const { rowCount } = await c.query(
+        "UPDATE memberships SET active=false,deactivated_at=now(),updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND role='CLINICIAN' AND active",
+        linkedUser,
+      );
+      if (rowCount)
+        await c.query(
+          'UPDATE sessions SET revoked_at=now() WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL',
+          linkedUser,
+        );
+    }
     await audit(c, ctx, 'professional.portfolio_transferred', 'professionals', from.id, unit, {
       destination: to.id,
       sessions: future.length,

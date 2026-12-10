@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { deskCoreTenantId } from '../src/server/desk-core/tenant';
 import { pool, query } from '../src/lib/db';
 import { deskCoreConfig } from '../src/server/desk-core/client';
 import { syncTenantToDeskCore } from '../src/server/desk-core/sync';
@@ -13,7 +14,9 @@ async function main() {
     throw new Error(
       'Defina AI_ENGINE=desk-core, DESK_CORE_API_KEY, DESK_CORE_TOOLS_SECRET e DESK_CORE_WEBHOOK_SECRET no .env.',
     );
-  const tenants = await query('SELECT id,name FROM tenants WHERE demo_admin_user_id IS NULL');
+  const tenants = await query('SELECT id,name FROM tenants WHERE id=$1', [
+    await deskCoreTenantId(),
+  ]);
   if (tenants.length !== 1)
     throw new Error(
       `Esperava 1 clínica real no banco, encontrei ${tenants.length}. A chave do Desk Core identifica uma clínica.`,

@@ -1,11 +1,11 @@
 'use client';
 import { setViewTimezone } from '@/lib/view-timezone';
 import { DEFAULT_TIMEZONE } from '@/lib/timezone';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Building2, CheckCircle2, ChevronDown, LogOut, Menu, RefreshCw, X } from 'lucide-react';
-import { api, del, isUnauthorized, loginUrl, fetchAll } from '@/lib/client';
+import { api, ApiClientError, del, isUnauthorized, loginUrl, fetchAll } from '@/lib/client';
 import { setSpecialties } from '@/lib/schemas';
 import type { Collection, Lookups, Meta } from '@/lib/types';
 import { navigation, roleLabels, sectionAllowed } from '@/lib/navigation';
@@ -46,7 +46,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [revision, setRevision] = useState(0);
 
   const role = meta?.user.role || '';
-  const allowed = !!meta && sectionAllowed(section, role, meta?.user.modules);
+  const canView = useCallback(
+    (key: string) =>
+      !!meta && sectionAllowed(key, role, meta.user.modules, meta.user.modulePermissions),
+    [meta, role],
+  );
+  const allowed = canView(section);
+  const home =
+    navigation.flatMap((g) => g.items).find((item) => canView(item.section))?.section || 'perfil';
   const ready = !!meta && !meta.user.mustChangePassword;
 
   const signOut = useCallback(async () => {
@@ -60,14 +67,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const notifyChange = useCallback(() => setRevision((v) => v + 1), []);
 
+  const metaRequest = useRef(0);
+  const refreshMeta = useCallback(async () => {
+    const request = ++metaRequest.current;
+    const m = await api<Meta>('meta');
+    if (request !== metaRequest.current) return;
+    setSpecialties(m.specialties || []);
+    if (!m.units.some((u) => u.id === useWorkspace.getState().unitId))
+      setUnit(m.units[0]?.id || '');
+    setMeta((current) => (current && JSON.stringify(current) === JSON.stringify(m) ? current : m));
+    setMetaError('');
+  }, [setUnit]);
   const loadMeta = useCallback(async () => {
     setMetaLoading(true);
     try {
-      const m = await api<Meta>('meta');
-      setSpecialties(m.specialties || []);
-      setMeta(m);
-      if (!m.units.some((u) => u.id === useWorkspace.getState().unitId)) setUnit(m.units[0].id);
-      setMetaError('');
+      await refreshMeta();
     } catch (e) {
       if (isUnauthorized(e)) {
         location.replace(loginUrl());
@@ -77,18 +91,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     } finally {
       setMetaLoading(false);
     }
-  }, [setUnit]);
+  }, [refreshMeta]);
 
+  // Releia os acessos ao voltar à aba ou mudar de página após uma revisão administrativa.
   useEffect(() => {
     void loadMeta();
-  }, [loadMeta]);
-
-  // Recarga silenciosa (sem tela de carregamento), usada depois de mudar regras e horários.
-  const refreshMeta = useCallback(async () => {
-    const m = await api<Meta>('meta');
-    setSpecialties(m.specialties || []);
-    setMeta(m);
-  }, []);
+    const onFocus = () => void loadMeta();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadMeta, pathname]);
 
   // Quem precisa trocar a senha fica preso ao perfil até concluir a troca.
   useEffect(() => {
@@ -96,15 +107,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [meta, section, router]);
 
   useEffect(() => {
-    if (
-      meta &&
-      !meta.user.mustChangePassword &&
-      section === 'inicio' &&
-      !allowed &&
-      meta.user.modules
-    )
-      router.replace('/' + (meta.user.modules[0] || 'perfil'));
-  }, [meta, section, allowed, router]);
+    if (meta && !meta.user.mustChangePassword && section === 'inicio' && !allowed)
+      router.replace('/' + home);
+  }, [meta, section, allowed, home, router]);
 
   // Contadores do menu (pendências por área).
   useEffect(() => {
@@ -119,11 +124,12 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!ready || !unitId || !meta) return;
     let active = true;
     setLookupsReady(false);
+    setLookups(emptyLookups);
     Promise.all(
       // Pacientes não entram aqui: os formulários buscam pelo nome (/api/directory).
       (['professionals', 'insurers', 'rooms'] as const).map((resource) =>
         fetchAll<Collection['data'][number]>(resource + '?unit=' + unitId).catch((e) => {
-          if (meta.user.role === 'ADMIN') throw e;
+          if (!(e instanceof ApiClientError && e.status === 403)) throw e;
           return { data: [] as Collection['data'] };
         }),
       ),
@@ -205,9 +211,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <nav aria-label="Navegação principal">
           {navigation
-            .filter((group) =>
-              group.items.some((item) => sectionAllowed(item.section, role, meta?.user.modules)),
-            )
+            .filter((group) => group.items.some((item) => canView(item.section)))
             .map((group) => (
               <div className="nav-group" key={group.label}>
                 <button
@@ -220,7 +224,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
                 {!collapsed.includes(group.label) &&
                   group.items
-                    .filter((item) => sectionAllowed(item.section, role, meta?.user.modules))
+                    .filter((item) => canView(item.section))
                     .map(({ section: key, label, icon: Icon }) => {
                       const count = Number(navCounts[key === 'auditoria' ? 'faturamento' : key]);
                       return (
@@ -321,16 +325,18 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {context && unitId && allowed && (
-            <WorkspaceProvider value={context}>{children}</WorkspaceProvider>
+          {context && (unitId || section === 'perfil') && allowed && (
+            <WorkspaceProvider key={meta?.user.tenantId + '/' + meta?.user.userId} value={context}>
+              {children}
+            </WorkspaceProvider>
           )}
 
           {meta && !allowed && (
             <div className="card empty">
               <h2>Área restrita ao seu perfil</h2>
               <p>Use o menu para acessar as áreas autorizadas.</p>
-              <Link href="/inicio" className="button secondary">
-                Voltar ao início
+              <Link href={'/' + home} className="button secondary">
+                Ir para minha área
               </Link>
             </div>
           )}

@@ -14,7 +14,7 @@ import { RecordsTable } from '@/components/organisms/records-table';
 import { RegistryBoard } from '@/components/organisms/registry-board';
 import { RulesSettings } from '@/components/organisms/rules-settings';
 import { ImportBoard } from '@/components/organisms/import-board';
-import { useWorkspaceContext } from '@/components/templates/workspace-context';
+import { useSectionWrite, useWorkspaceContext } from '@/components/templates/workspace-context';
 import { useRecords } from '@/hooks/use-records';
 
 // Cadastros e regras da clínica, separados em abas.
@@ -85,6 +85,7 @@ const roomColumns: Column[] = [
 
 export function SettingsPage() {
   const { unitId, role, lookupsReady } = useWorkspaceContext();
+  const canWrite = useSectionWrite('configuracoes');
   const [tab, setTab] = useState<Tab>('insurers');
   const [editor, setEditor] = useState<EditorState | null>(null);
   const tableResource = tab === 'insurers' || tab === 'rooms' ? tab : null;
@@ -98,6 +99,7 @@ export function SettingsPage() {
       onRetry={records.reload}
       actions={
         tableResource &&
+        canWrite &&
         canManageClinic(role) && (
           <Button
             disabled={!lookupsReady || records.loading}
@@ -124,7 +126,9 @@ export function SettingsPage() {
         <RecordsTable
           records={records}
           columns={tableResource === 'insurers' ? insurerColumns : roomColumns}
-          onRow={(row) => setEditor({ resource: tableResource, entity: row })}
+          onRow={
+            canWrite ? (row) => setEditor({ resource: tableResource, entity: row }) : undefined
+          }
         />
       )}
       {tab === 'rules' && <RulesSettings key={unitId} />}

@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { assertDeskCoreTenant } from './tenant';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -76,6 +77,7 @@ export async function handleToolsRequest(req: Request) {
       const parsed = contextSchema.safeParse(meta.contexto);
       if (!parsed.success) throw new ApiError(422, 'Contexto da conversa ausente ou inválido.');
       const c = parsed.data;
+      await assertDeskCoreTenant(c.tenant_id);
       const runId: string = meta.execucao_id || c.conversation_id;
       const [conv] = await query(
         'SELECT id,patient_id,sandbox,guardian,include_clinical_context,ai_mode,channel FROM conversations WHERE tenant_id=$1 AND unit_id=$2 AND id=$3 AND deleted_at IS NULL',

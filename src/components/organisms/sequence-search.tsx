@@ -1,4 +1,5 @@
 'use client';
+import { useSectionWrite } from '../templates/workspace-context';
 import { zonedInstant } from '@/lib/timezone';
 import { viewTimezone } from '@/lib/view-timezone';
 import { useEffect, useState } from 'react';
@@ -20,6 +21,7 @@ export function SequenceSearch({
   patient: Entity | null;
   duration: number;
 }) {
+  const canWrite = useSectionWrite('agenda');
   const [week, setWeek] = useState(
       format(startOfWeek(addDays(new Date(), 7), { weekStartsOn: 1 }), 'yyyy-MM-dd'),
     ),
@@ -248,7 +250,9 @@ export function SequenceSearch({
               },
             ]}
           />
-          <Button onClick={() => setConfirm(true)}>Conferir e reservar a grade</Button>
+          <Button disabled={!canWrite} onClick={() => setConfirm(true)}>
+            Conferir e reservar a grade
+          </Button>
         </>
       )}
       {confirm && (

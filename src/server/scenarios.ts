@@ -117,9 +117,9 @@ export async function listScenarios(ctx: Context, params: URLSearchParams) {
       .parse(params.get('status')),
     q = (params.get('q') || '').trim().slice(0, 100);
   const data = await query(
-    `SELECT s.*,u.name AS updated_by_name,r.status AS last_test_status,r.created_at AS last_test_at,r.version AS last_test_version FROM ai_scenarios s LEFT JOIN users u ON u.id=s.updated_by LEFT JOIN LATERAL(SELECT status,created_at,version FROM ai_scenario_runs WHERE scenario_id=s.id ORDER BY created_at DESC LIMIT 1)r ON true
+    `SELECT s.*,u.name AS updated_by_name,r.status AS last_test_status,r.created_at AS last_test_at,r.version AS last_test_version FROM ai_scenarios s LEFT JOIN users u ON u.id=s.updated_by LEFT JOIN LATERAL(SELECT r.status,r.created_at,r.version FROM ai_scenario_runs r JOIN conversations c ON c.id=r.conversation_id AND c.tenant_id=r.tenant_id WHERE r.scenario_id=s.id AND c.unit_id=ANY($4::uuid[]) ORDER BY r.created_at DESC LIMIT 1)r ON true
   WHERE s.tenant_id=$1 AND ($2='ALL' OR ($2='ACTIVE' AND s.status<>'ARCHIVED') OR s.status=$2) AND ($3='' OR ai_norm(s.title||' '||s.situation||' '||array_to_string(s.tags,' ')) LIKE '%'||ai_norm($3)||'%') ORDER BY s.status='PUBLISHED' DESC,s.title`,
-    [ctx.tenantId, status, q],
+    [ctx.tenantId, status, q, ctx.unitIds],
   );
   const agents = await query(
     'SELECT name,specialty,use_scenarios,enabled FROM agents WHERE tenant_id=$1 ORDER BY name',
@@ -141,8 +141,8 @@ export async function scenarioDetail(ctx: Context, id: string) {
       [id],
     );
     const { rows: runs } = await c.query(
-      'SELECT r.id,r.version,r.status,r.checks,r.reply,r.created_at,r.finished_at,r.agent_run_id,u.name AS author FROM ai_scenario_runs r LEFT JOIN users u ON u.id=r.created_by WHERE r.scenario_id=$1 ORDER BY r.created_at DESC LIMIT 20',
-      [id],
+      'SELECT r.id,r.version,r.status,r.checks,r.reply,r.created_at,r.finished_at,r.agent_run_id,u.name AS author FROM ai_scenario_runs r JOIN conversations c ON c.id=r.conversation_id AND c.tenant_id=r.tenant_id LEFT JOIN users u ON u.id=r.created_by WHERE r.scenario_id=$1 AND r.tenant_id=$2 AND c.unit_id=ANY($3::uuid[]) ORDER BY r.created_at DESC LIMIT 20',
+      [id, ctx.tenantId, ctx.unitIds],
     );
     return { ...s, versions, runs };
   });
@@ -326,8 +326,8 @@ export function evaluateScenario(
 }
 export async function refreshScenarioRuns(ctx: Context, scenarioId?: string) {
   const pending = await query(
-    `SELECT r.id,r.conversation_id,s.id AS scenario_id,s.expected_action,s.expected_destination,a.status AS run_status,a.decision,a.trace,a.error_message,r.created_at FROM ai_scenario_runs r JOIN ai_scenarios s ON s.id=r.scenario_id LEFT JOIN agent_runs a ON a.id=r.agent_run_id WHERE r.tenant_id=$1 AND r.status='RUNNING' AND ($2::uuid IS NULL OR r.scenario_id=$2)`,
-    [ctx.tenantId, scenarioId || null],
+    `SELECT r.id,r.conversation_id,s.id AS scenario_id,s.expected_action,s.expected_destination,a.status AS run_status,a.decision,a.trace,a.error_message,r.created_at FROM ai_scenario_runs r JOIN ai_scenarios s ON s.id=r.scenario_id LEFT JOIN agent_runs a ON a.id=r.agent_run_id WHERE r.tenant_id=$1 AND r.status='RUNNING' AND ($2::uuid IS NULL OR r.scenario_id=$2) AND EXISTS(SELECT 1 FROM conversations c WHERE c.id=r.conversation_id AND c.tenant_id=r.tenant_id AND c.unit_id=ANY($3::uuid[]))`,
+    [ctx.tenantId, scenarioId || null, ctx.unitIds],
   );
   for (const p of pending) {
     let status: string | null = null,

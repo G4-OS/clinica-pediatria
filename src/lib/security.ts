@@ -8,6 +8,8 @@ import {
   clinicianRequestAllowed,
   type ClinicianModule,
 } from './professional-access';
+import type { AccountPermissions } from './account-permissions';
+import { assertRequestPermissions } from './request-permissions';
 import { ApiError } from './errors';
 export type Role = 'ADMIN' | 'MANAGEMENT' | 'RECEPTION' | 'CLINICIAN' | 'AUDIT' | 'FINANCE';
 export type Context = {
@@ -18,6 +20,8 @@ export type Context = {
   role: Role;
   unitIds: string[];
   modules?: ClinicianModule[];
+  modulePermissions?: AccountPermissions;
+  allUnits?: boolean;
   mustChangePassword?: boolean;
 };
 // Com senha provisória, só o perfil (troca de senha), a sessão e os metadados ficam liberados.
@@ -91,10 +95,13 @@ export async function context(req: NextRequest, write = false): Promise<Context>
   if (!access) throw new ApiError(401, 'Sessão necessária.');
   const p = await verify(access);
   const [row] = await query(
-    `SELECT s.id,s.tenant_id,s.user_id,s.csrf_hash,u.name,u.must_change_password,m.role,(SELECT CASE WHEN p.active THEN p.registration->'modules' ELSE '[]'::jsonb END FROM professionals p WHERE m.role='CLINICIAN' AND p.tenant_id=m.tenant_id AND p.metadata->>'user_id'=s.user_id::text LIMIT 1) AS modules,ARRAY(SELECT x FROM unnest(m.unit_ids) x WHERE EXISTS(SELECT 1 FROM units un WHERE un.id=x AND un.active)) AS unit_ids FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.tenant_id=s.tenant_id WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.revoked_at IS NULL AND s.expires_at>now() AND m.active=true`,
+    `SELECT s.id,s.tenant_id,s.user_id,s.csrf_hash,u.name,u.must_change_password,m.role,m.module_permissions,NOT EXISTS(SELECT 1 FROM units au WHERE au.tenant_id=m.tenant_id AND au.active AND NOT au.id=ANY(m.unit_ids)) AS all_units,(SELECT CASE WHEN p.active THEN p.registration->'modules' ELSE '[]'::jsonb END FROM professionals p WHERE m.role='CLINICIAN' AND p.tenant_id=m.tenant_id AND p.metadata->>'user_id'=s.user_id::text LIMIT 1) AS modules,ARRAY(SELECT x FROM unnest(m.unit_ids) x WHERE EXISTS(SELECT 1 FROM units un WHERE un.id=x AND un.tenant_id=m.tenant_id AND un.active)) AS unit_ids FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.tenant_id=s.tenant_id WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.revoked_at IS NULL AND s.expires_at>now() AND m.active=true`,
     [p.sid, p.tid, p.sub],
   );
   if (!row) throw new ApiError(401, 'Sessão revogada.');
+  const screenTenant = req.headers.get('x-integrar-clinica');
+  if (screenTenant !== null && screenTenant !== row.tenant_id)
+    throw new ApiError(409, 'A clínica ativa mudou. Atualize a página.');
   if (write) {
     const csrf = req.headers.get('x-csrf-token') || '',
       cookie = req.cookies.get('integrar_csrf')?.value || '';
@@ -119,8 +126,17 @@ export async function context(req: NextRequest, write = false): Promise<Context>
     )
   )
     throw new ApiError(403, 'Este módulo não foi liberado para o profissional.');
+  const modulePermissions: AccountPermissions | undefined = row.module_permissions ?? undefined;
+  assertRequestPermissions(
+    { modulePermissions, allUnits: row.all_units },
+    req.nextUrl.pathname,
+    req.method,
+    req.nextUrl.searchParams,
+  );
   return {
     modules,
+    modulePermissions,
+    allUnits: row.all_units,
     sessionId: row.id,
     tenantId: row.tenant_id,
     userId: row.user_id,

@@ -1,3 +1,4 @@
+import { deskCoreTenantId } from '@/server/desk-core/tenant';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { PDFDocument } from 'pdf-lib';
@@ -482,40 +483,48 @@ export async function whatsappTick() {
       if (state && state !== c.state) await refreshState(c.id, c.instance, state);
     }
   }
-  if (deskCoreEnabled())
+  const remoteAI = deskCoreEnabled();
+  const coreTenantId = remoteAI
+    ? await deskCoreTenantId().catch((e) => {
+        if (e instanceof ApiError && e.status === 503) return null;
+        throw e;
+      })
+    : null;
+  if (coreTenantId)
     // Execução que não chegou ao Desk Core ou que ele não devolveu: vira falha, para ser tentada de novo.
     await query(
-      "UPDATE agent_runs SET status='FAILED',finished_at=now(),error_code=CASE WHEN status='QUEUED' THEN 'DESK_CORE_UNAVAILABLE' ELSE 'DESK_CORE_TIMEOUT' END,error_message='O Desk Core não respondeu a tempo.' WHERE provider='desk-core' AND ((status='QUEUED' AND created_at<now()-interval '2 minutes') OR (status='RUNNING' AND started_at<now()-interval '5 minutes')) AND conversation_id IN (SELECT id FROM conversations WHERE channel='WHATSAPP')",
+      "UPDATE agent_runs SET status='FAILED',finished_at=now(),error_code=CASE WHEN status='QUEUED' THEN 'DESK_CORE_UNAVAILABLE' ELSE 'DESK_CORE_TIMEOUT' END,error_message='O Desk Core não respondeu a tempo.' WHERE tenant_id=$1 AND provider='desk-core' AND ((status='QUEUED' AND created_at<now()-interval '2 minutes') OR (status='RUNNING' AND started_at<now()-interval '5 minutes')) AND conversation_id IN (SELECT id FROM conversations WHERE channel='WHATSAPP')",
+      [coreTenantId],
     );
-  await enqueueDue();
+  if (!remoteAI || coreTenantId) await enqueueDue(coreTenantId);
   await closeIdle();
   await deliverOutbox();
   await scheduleProfessionalAgendas().catch((e) =>
     console.error('Agenda de véspera:', e instanceof Error ? e.message : 'erro'),
   );
   await deliverNotifications();
-  await reportDeliveryToDeskCore();
+  if (coreTenantId) await reportDeliveryToDeskCore(coreTenantId);
 }
 
 /**
  * Conta ao Desk Core o que aconteceu com cada resposta da IA (enviada, entregue, lida, falhou). O canal
  * é da clínica, então só ela sabe; o Desk Core usa isso nas métricas e nos alertas de entrega.
  */
-export async function reportDeliveryToDeskCore() {
-  if (!deskCoreEnabled()) return;
+async function reportDeliveryToDeskCore(tenantId: string) {
   const rows = await query(
     `SELECT m.id,m.delivery_status,m.external_id,m.delivery_error,r.desk_core_message_id
      FROM messages m JOIN agent_runs r ON r.id=m.agent_run_id AND r.tenant_id=m.tenant_id
-     WHERE m.direction='OUTBOUND' AND m.agent_run_id IS NOT NULL
+     WHERE m.tenant_id=$1 AND m.direction='OUTBOUND' AND m.agent_run_id IS NOT NULL
        AND m.delivery_status IN('sent','delivered','read','failed')
        AND m.desk_core_reported IS DISTINCT FROM m.delivery_status
        AND r.provider='desk-core' AND r.desk_core_message_id IS NOT NULL
        AND m.created_at > now() - interval '2 days'
      ORDER BY m.created_at LIMIT 20`,
+    [tenantId],
   );
   for (const r of rows) {
     try {
-      await deskCore('informar_status_entrega', {
+      await deskCore(tenantId, 'informar_status_entrega', {
         mensagem_id: r.desk_core_message_id,
         status: r.delivery_status,
         ...(r.external_id ? { id_externo: r.external_id } : {}),
@@ -583,11 +592,11 @@ async function closeIdle() {
       );
     });
     // O Desk Core encerra a conversa dele também; uma mensagem nova abre outra dos dois lados.
-    if (closed) await deskCoreClose(c.id, 'Sem mensagem do cliente', 'OTHER');
+    if (closed) await deskCoreClose(c.tenant_id, c.id, 'Sem mensagem do cliente', 'OTHER');
   }
 }
 
-async function enqueueDue() {
+async function enqueueDue(coreTenantId: string | null) {
   const config = aiConfiguration();
   if (!config.configured) return;
   const debounce = Math.max(0, Number(process.env.WHATSAPP_DEBOUNCE_SECONDS ?? 1.5));
@@ -599,6 +608,7 @@ async function enqueueDue() {
      JOIN LATERAL (SELECT id,created_at FROM messages WHERE tenant_id=c.tenant_id AND conversation_id=c.id AND direction='INBOUND'
                    ORDER BY created_at DESC,id DESC LIMIT 1) last ON true
      WHERE c.channel='WHATSAPP' AND c.ai_mode='AI' AND c.deleted_at IS NULL AND c.status<>'DONE'
+       AND ($2::uuid IS NULL OR c.tenant_id=$2)
        AND last.created_at < now() - make_interval(secs => $1)
        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.tenant_id=c.tenant_id AND r.conversation_id=c.id AND r.status IN('QUEUED','RUNNING'))
        -- Já respondida (ou cancelada porque a equipe assumiu)? Não repete. Falhou? Tenta de novo, até 3 vezes.
@@ -609,7 +619,7 @@ async function enqueueDue() {
             WHERE r.tenant_id=c.tenant_id AND r.conversation_id=c.id AND im.created_at>=last.created_at
               AND r.status='FAILED') < 3
      LIMIT 10`,
-    [debounce],
+    [debounce, coreTenantId],
   );
   for (const conv of due) {
     try {
@@ -677,7 +687,7 @@ async function dispatchToDeskCore(
     "SELECT id,content FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND direction='INBOUND' AND ($3::timestamptz IS NULL OR created_at>$3) ORDER BY created_at,id",
     [conv.tenant_id, conv.id, last?.at ?? null],
   );
-  if (!pending.length) return retryInDeskCore(conv.id, runId);
+  if (!pending.length) return retryInDeskCore(conv.tenant_id, conv.id, runId);
   const attachmentIds = (
     await query(
       'SELECT attachment_id FROM message_attachments WHERE tenant_id=$1 AND message_id=ANY($2::uuid[])',
@@ -840,6 +850,9 @@ export async function whatsappAiControl(ctx: Context, id: string, input: unknown
     return row;
   });
   // O Desk Core acompanha quem está com a conversa (sem derrubar a ação se ele estiver fora).
-  if (changed) await (d.ativa ? deskCoreGiveBack(id) : deskCoreTakeOver(id, 'Equipe'));
+  if (changed)
+    await (d.ativa
+      ? deskCoreGiveBack(ctx.tenantId, id)
+      : deskCoreTakeOver(ctx.tenantId, id, 'Equipe'));
   return result;
 }

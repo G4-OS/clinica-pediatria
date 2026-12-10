@@ -33,6 +33,8 @@ type Profile = {
   role: string;
   role_name: string;
   tenant_name: string;
+  tenant_id: string;
+  clinics: { id: string; name: string; role_name: string }[];
   units: { id: string; name: string }[];
 };
 type Session = {
@@ -175,6 +177,8 @@ export function ProfilePanel({ onSignOut }: { onSignOut: () => void }) {
           </div>
         </dl>
       </section>
+      {profile.clinics.some((clinic) => clinic.id !== profile.tenant_id) &&
+        !profile.must_change_password && <ClinicSelector profile={profile} />}
       <div className="profile-grid">
         <PersonalCard
           profile={profile}
@@ -213,6 +217,57 @@ export function ProfilePanel({ onSignOut }: { onSignOut: () => void }) {
         </Button>
       </section>
     </div>
+  );
+}
+
+function ClinicSelector({ profile }: { profile: Profile }) {
+  const [target, setTarget] = useState(profile.tenant_id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function change(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await post('profile/clinics', { tenantId: target });
+      try {
+        localStorage.setItem('integrar-clinic-change', crypto.randomUUID());
+      } catch {}
+      location.replace('/perfil');
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card profile-card">
+      <h3>Minhas clínicas</h3>
+      <form onSubmit={change}>
+        <label className="field">
+          Clínica de trabalho
+          <select
+            className="input"
+            value={target}
+            disabled={busy}
+            onChange={(e) => setTarget(e.target.value)}
+          >
+            {profile.clinics.map((clinic) => (
+              <option key={clinic.id} value={clinic.id}>
+                {clinic.name} · {clinic.role_name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {error && (
+          <p className="error-banner" role="alert">
+            {error}
+          </p>
+        )}
+        <Button type="submit" disabled={busy || target === profile.tenant_id}>
+          {busy ? 'Trocando…' : 'Entrar na clínica'}
+        </Button>
+      </form>
+    </section>
   );
 }
 

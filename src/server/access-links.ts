@@ -60,7 +60,7 @@ export async function queueInvite(
     createdBy: ctx.userId,
   });
   const first = user.name.split(' ')[0];
-  return queueEmail(c, {
+  const mailId = await queueEmail(c, {
     tenantId: ctx.tenantId,
     kind: 'INVITE',
     to: user.email,
@@ -79,6 +79,15 @@ export async function queueInvite(
     ].join('\n'),
     createdBy: ctx.userId,
   });
+  return attachDelivery(c, url, mailId);
+}
+
+async function attachDelivery(c: PoolClient, url: string, mailId: string) {
+  await c.query('UPDATE access_tokens SET mail_id=$2 WHERE token_hash=$1', [
+    hash(url.slice(url.lastIndexOf('/') + 1)),
+    mailId,
+  ]);
+  return mailId;
 }
 
 /**
@@ -115,6 +124,8 @@ export async function requestPasswordReset(req: NextRequest, input: unknown) {
   );
   if (!user?.tenant_id) return ok;
   const id = await transaction(async (c) => {
+    const locked = await c.query('SELECT id FROM users WHERE id=$1 AND email=$2 FOR UPDATE', [user.id,email]);
+    if (!locked.rowCount) return null;
     const url = await issueAccessLink(c, {
       userId: user.id,
       tenantId: user.tenant_id,
@@ -124,7 +135,7 @@ export async function requestPasswordReset(req: NextRequest, input: unknown) {
       "INSERT INTO audit_events(tenant_id,unit_id,actor_id,action,entity_type,entity_id,details) VALUES($1,NULL,$2,'user.password_reset_requested','users',$2,$3)",
       [user.tenant_id, user.id, JSON.stringify({ ip: hash(ip).slice(0, 16) })],
     );
-    return queueEmail(c, {
+    const mailId = await queueEmail(c, {
       tenantId: user.tenant_id,
       kind: 'PASSWORD_RESET',
       to: user.email,
@@ -141,18 +152,34 @@ export async function requestPasswordReset(req: NextRequest, input: unknown) {
         'Se não foi você, ignore esta mensagem: sua senha atual continua valendo.',
       ].join('\n'),
     });
+    return attachDelivery(c, url, mailId);
   });
-  await deliverSoon(id);
+  if (id) await deliverSoon(id);
   return ok;
 }
 
 async function findToken(token: string, c?: PoolClient) {
   if (!/^[A-Za-z0-9_-]{30,100}$/.test(token)) return null;
-  const sql = `SELECT t.id,t.user_id,t.tenant_id,t.purpose,t.expires_at,t.used_at,u.name,u.email
-    FROM access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1${c ? ' FOR UPDATE OF t' : ''}`;
+  if (c)
+    await c.query(
+      'SELECT u.id FROM users u JOIN access_tokens t ON t.user_id=u.id WHERE t.token_hash=$1 FOR UPDATE OF u',
+      [hash(token)],
+    );
+  const sql = `SELECT t.id,t.user_id,t.tenant_id,t.purpose,t.expires_at,t.used_at,u.name,u.email,
+    coalesce(mail.status='SENT' AND mail.to_email=u.email,false) AS delivered,
+    EXISTS(SELECT 1 FROM memberships other WHERE other.user_id=u.id AND other.tenant_id<>t.tenant_id) AS shared_identity
+    FROM access_tokens t JOIN users u ON u.id=t.user_id LEFT JOIN email_outbox mail ON mail.id=t.mail_id
+    WHERE t.token_hash=$1 AND (t.mail_id IS NULL OR mail.to_email=u.email) AND EXISTS (SELECT 1 FROM memberships active WHERE active.user_id=u.id AND active.tenant_id=t.tenant_id AND active.active)
+    ${c ? ' FOR UPDATE OF t' : ''}`;
   const rows = c ? (await c.query(sql, [hash(token)])).rows : await query(sql, [hash(token)]);
   const t = rows[0];
-  if (!t || t.used_at || new Date(t.expires_at) <= new Date()) return null;
+  if (
+    !t ||
+    t.used_at ||
+    new Date(t.expires_at) <= new Date() ||
+    (t.shared_identity && !t.delivered)
+  )
+    return null;
   return t;
 }
 
@@ -194,8 +221,8 @@ export async function useAccessLink(req: NextRequest, token: string, input: unkn
     const t = await findToken(token, c);
     if (!t) throw invalid();
     await c.query(
-      'UPDATE users SET password_hash=$2,must_change_password=false,password_changed_at=now(),updated_at=now() WHERE id=$1',
-      [t.user_id, passwordHash],
+      'UPDATE users SET verified_email=CASE WHEN $3 THEN email END,password_hash=$2,must_change_password=false,password_changed_at=now(),updated_at=now() WHERE id=$1',
+      [t.user_id, passwordHash, t.delivered],
     );
     await c.query('UPDATE access_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL', [
       t.user_id,
