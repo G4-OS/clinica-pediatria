@@ -66,7 +66,12 @@ export function AppointmentOperations({
             .object({
               professional_id: z.uuid(),
               local_start: z.string().min(16),
-              duration: z.coerce.number().int().min(15).max(rules.max_home_duration),
+              override_duration: z.boolean().default(false),
+              duration: z.coerce
+                .number()
+                .int()
+                .min(15)
+                .max(row.location === 'HOME' ? rules.max_home_duration : rules.max_clinic_duration),
               reason: z.string().min(10),
             })
             .transform(({ local_start, ...v }) => ({
@@ -89,17 +94,13 @@ export function AppointmentOperations({
             {
               name: 'duration',
               label: 'Duração da sessão',
-              type: 'select',
-              options: Array.from(
-                {
-                  length: Math.floor(
-                    (row.location === 'HOME'
-                      ? rules.max_home_duration
-                      : rules.max_clinic_duration) / rules.slot_minutes,
-                  ),
-                },
-                (_, i) => (i + 1) * rules.slot_minutes,
-              ).map((m) => ({ value: String(m), label: m + ' minutos' })),
+              type: 'number',
+              step: '1',
+            },
+            {
+              name: 'override_duration',
+              label: 'Duração excepcional justificada (risco de glosa)',
+              type: 'checkbox',
             },
             { name: 'reason', label: 'Justificativa da remarcação', type: 'textarea' },
           ]}

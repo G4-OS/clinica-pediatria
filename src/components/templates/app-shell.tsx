@@ -46,7 +46,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [revision, setRevision] = useState(0);
 
   const role = meta?.user.role || '';
-  const allowed = !!meta && sectionAllowed(section, role);
+  const allowed = !!meta && sectionAllowed(section, role, meta?.user.modules);
   const ready = !!meta && !meta.user.mustChangePassword;
 
   const signOut = useCallback(async () => {
@@ -94,6 +94,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (meta?.user.mustChangePassword && section !== 'perfil') router.replace('/perfil');
   }, [meta, section, router]);
+
+  useEffect(() => {
+    if (
+      meta &&
+      !meta.user.mustChangePassword &&
+      section === 'inicio' &&
+      !allowed &&
+      meta.user.modules
+    )
+      router.replace('/' + (meta.user.modules[0] || 'perfil'));
+  }, [meta, section, allowed, router]);
 
   // Contadores do menu (pendências por área).
   useEffect(() => {
@@ -194,7 +205,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <nav aria-label="Navegação principal">
           {navigation
-            .filter((group) => group.items.some((item) => sectionAllowed(item.section, role)))
+            .filter((group) =>
+              group.items.some((item) => sectionAllowed(item.section, role, meta?.user.modules)),
+            )
             .map((group) => (
               <div className="nav-group" key={group.label}>
                 <button
@@ -207,7 +220,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
                 {!collapsed.includes(group.label) &&
                   group.items
-                    .filter((item) => sectionAllowed(item.section, role))
+                    .filter((item) => sectionAllowed(item.section, role, meta?.user.modules))
                     .map(({ section: key, label, icon: Icon }) => {
                       const count = Number(navCounts[key === 'auditoria' ? 'faturamento' : key]);
                       return (

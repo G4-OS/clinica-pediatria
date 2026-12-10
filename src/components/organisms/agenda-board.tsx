@@ -5,11 +5,13 @@ import { viewTimezone } from '@/lib/view-timezone';
 import { useEffect, useState } from 'react';
 import { addDays, startOfWeek, startOfMonth, addMonths, format } from 'date-fns';
 import { api, fetchAll, post } from '@/lib/client';
-import { labels, specialtyOptions, specialtyCode } from '@/lib/schemas';
+import { labels, specialtyOptions, specialtyCode, sharedSpecialty } from '@/lib/schemas';
 import { dateLabel, timeLabel, type Entity } from '@/lib/types';
 import { Button } from '../atoms/button';
 import { Badge } from '../atoms/badge';
 import { clock, dayRows, dayTimes, fitsDay, inBreak } from '@/lib/clinic-rules';
+import { canOperateFrontDesk } from '@/lib/navigation';
+import { useWorkspaceContext } from '../templates/workspace-context';
 import { useClinicRules } from '@/hooks/use-clinic-rules';
 import { useNotices } from '@/stores/workspace';
 import { Dialog } from '../molecules/dialog';
@@ -28,6 +30,7 @@ export function AgendaBoard({
   onBook: (preset: Record<string, any>) => void;
 }) {
   const rules = useClinicRules(unitId);
+  const { role } = useWorkspaceContext();
   const [date, setDate] = useState(
       new Date().toLocaleDateString('sv-SE', { timeZone: viewTimezone() }),
     ),
@@ -427,6 +430,30 @@ export function AgendaBoard({
                           a.professional_id === p.id && m >= min && m < min + rules.slot_minutes
                         );
                       });
+                      const group = items.find(
+                        (a) =>
+                          a.location === 'CLINIC' &&
+                          sharedSpecialty(a.specialty) &&
+                          !['CANCELLED', 'ABSENT'].includes(a.status),
+                      );
+                      const duration = group
+                        ? (+new Date(group.ends_at) - +new Date(group.starts_at)) / 60000
+                        : 0;
+                      const canJoin =
+                        group &&
+                        canOperateFrontDesk(role) &&
+                        !status &&
+                        !error &&
+                        !loading &&
+                        bookable(p, date, time) &&
+                        events.filter(
+                          (a) =>
+                            a.room_id === group.room_id &&
+                            a.location === 'CLINIC' &&
+                            !['CANCELLED', 'ABSENT'].includes(a.status) &&
+                            +new Date(a.starts_at) < +new Date(group.ends_at) &&
+                            +new Date(a.ends_at) > +new Date(group.starts_at),
+                        ).length < (rooms.find((r) => r.id === group.room_id)?.capacity || 1);
                       const occupied = events.some(
                         (a) =>
                           a.professional_id === p.id &&
@@ -436,6 +463,21 @@ export function AgendaBoard({
                       return (
                         <td key={p.id}>
                           {items.map(event)}
+                          {canJoin && (
+                            <button
+                              className="panorama-free"
+                              onClick={() =>
+                                onBook({
+                                  professional_id: p.id,
+                                  specialty: group.specialty,
+                                  duration,
+                                  local_start: date + 'T' + timeLabel(group.starts_at),
+                                })
+                              }
+                            >
+                              Adicionar paciente ao grupo
+                            </button>
+                          )}
                           {!items.length &&
                             (inBreak(rules, weekdayOf(date), min) ? (
                               <small>Intervalo</small>

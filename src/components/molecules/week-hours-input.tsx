@@ -16,7 +16,7 @@ export function WeekHoursInput({
   onChange: (value: WorkHours | undefined) => void;
 }) {
   const current = value || {};
-  function set(day: number, hours: { start: string; end: string } | null) {
+  function set(day: number, hours: WorkHours[string] | null) {
     const next: WorkHours = { ...current };
     if (hours) next[String(day)] = hours;
     else delete next[String(day)];
@@ -57,6 +57,55 @@ export function WeekHoursInput({
                   value={h.end}
                   onChange={(e) => set(day, { ...h, end: e.target.value })}
                 />
+                <div className="field">
+                  {(h.breaks || []).map((pause, index) => (
+                    <div className="week-break" key={index}>
+                      {(['start', 'end'] as const).map((key) => (
+                        <input
+                          key={key}
+                          className="input"
+                          type="time"
+                          step={300}
+                          aria-label={
+                            (key === 'start' ? 'Início' : 'Fim') +
+                            ' da pausa ' +
+                            (index + 1) +
+                            ' · ' +
+                            weekdayNames[day]
+                          }
+                          value={pause[key]}
+                          onChange={(e) =>
+                            set(day, {
+                              ...h,
+                              breaks: h.breaks?.map((b, i) =>
+                                i === index ? { ...b, [key]: e.target.value } : b,
+                              ),
+                            })
+                          }
+                        />
+                      ))}
+                      <button
+                        className="button secondary"
+                        type="button"
+                        aria-label={'Remover pausa ' + (index + 1) + ' · ' + weekdayNames[day]}
+                        onClick={() =>
+                          set(day, { ...h, breaks: h.breaks?.filter((_, i) => i !== index) })
+                        }
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() =>
+                      set(day, { ...h, breaks: [...(h.breaks || []), { start: '', end: '' }] })
+                    }
+                  >
+                    Adicionar pausa
+                  </button>
+                </div>
               </>
             ) : (
               <small className="muted">Expediente da unidade</small>

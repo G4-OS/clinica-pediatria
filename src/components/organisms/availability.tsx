@@ -161,15 +161,16 @@ export function Availability({
             </label>
             <label className="field" htmlFor="availability-duration">
               Duração
-              <select
+              <input
+                type="number"
+                min={15}
+                max={480}
                 className="input"
                 id="availability-duration"
+                aria-label="Duração em minutos"
                 value={duration}
                 onChange={(e) => setDuration(e.target.value)}
-              >
-                <option value="30">30 minutos</option>
-                <option value="60">60 minutos</option>
-              </select>
+              />
             </label>
             <label className="field">
               Idade informada (anos)

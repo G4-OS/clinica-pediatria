@@ -108,6 +108,12 @@ export async function recordHistory(ctx: Context, type: string, id: string) {
           cur = flat(r.snapshot);
         const changes = prev
           ? [...new Set([...Object.keys(prev), ...Object.keys(cur)])]
+              .filter(
+                (k) =>
+                  t !== 'professionals' ||
+                  managers.includes(ctx.role) ||
+                  !k.startsWith('registration.'),
+              )
               .filter((k) => !ignored.has(k) && JSON.stringify(prev[k]) !== JSON.stringify(cur[k]))
               .map((k) => ({ field: k, before: prev[k] ?? null, after: cur[k] ?? null }))
           : [];
@@ -222,9 +228,11 @@ export async function setRecordActive(ctx: Context, type: string, id: string, in
     const sets =
       t === 'patients'
         ? "active=$3,discharged_at=CASE WHEN $3 THEN NULL ELSE now() END,discharge_reason=CASE WHEN $3 THEN '' ELSE $4 END"
-        : t === 'professionals' || t === 'inventory'
-          ? 'active=$3'
-          : 'active=$3,deactivated_at=CASE WHEN $3 THEN NULL ELSE now() END';
+        : t === 'professionals'
+          ? "active=$3,registration=CASE WHEN registration IS NULL THEN NULL ELSE registration || jsonb_build_object('termination',CASE WHEN $3 THEN '' ELSE (now() AT TIME ZONE unit_tz(tenant_id,unit_id))::date::text END) END"
+          : t === 'inventory'
+            ? 'active=$3'
+            : 'active=$3,deactivated_at=CASE WHEN $3 THEN NULL ELSE now() END';
     const {
       rows: [updated],
     } = await c.query(

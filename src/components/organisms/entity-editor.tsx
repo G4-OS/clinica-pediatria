@@ -1,4 +1,10 @@
 'use client';
+import { useEffect, useState } from 'react';
+import { useWorkspaceContext } from '../templates/workspace-context';
+import { useApi } from '@/hooks/use-api';
+import { clinicianModules } from '@/lib/professional-access';
+import { sectionInfo } from '@/lib/navigation';
+import { fetchAll } from '@/lib/client';
 import { fromLocalInput } from '@/lib/timezone';
 import { viewTimezone } from '@/lib/view-timezone';
 import type { Entity, Lookups } from '@/lib/types';
@@ -31,7 +37,38 @@ export function EntityEditor({
   onSaved: () => void;
 }) {
   const add = useNotices((s) => s.add);
-  const rules = useClinicRules(unitId);
+  const { meta } = useWorkspaceContext();
+  const [selectedUnit, setSelectedUnit] = useState<string>(entity?.unit_id || unitId);
+  const [otherRooms, setOtherRooms] = useState<{ unit: string; rooms: Entity[] }>({
+    unit: '',
+    rooms: [],
+  });
+  const [roomsError, setRoomsError] = useState('');
+  const catalog = useApi<{ data: { code: string; name: string; offered: boolean }[] }>(
+    resource === 'professionals' ? 'competencies' : null,
+  );
+  useEffect(() => {
+    let current = true;
+    setRoomsError('');
+    if (resource === 'professionals' && selectedUnit !== unitId)
+      fetchAll<Entity>('rooms?unit=' + selectedUnit)
+        .then((r) => {
+          if (current) setOtherRooms({ unit: selectedUnit, rooms: r.data });
+        })
+        .catch((e) => {
+          if (current) setRoomsError(e.message);
+        });
+    return () => {
+      current = false;
+    };
+  }, [resource, selectedUnit, unitId]);
+  const rooms =
+    selectedUnit === unitId
+      ? lookups.rooms
+      : otherRooms.unit === selectedUnit
+        ? otherRooms.rooms
+        : [];
+  const rules = useClinicRules(resource === 'professionals' ? selectedUnit : unitId);
   // Dias da semana em que a unidade abre (segunda primeiro), para as listas de dias.
   const openDays = [1, 2, 3, 4, 5, 6, 0]
     .filter((d) => rules.business_hours[d])
@@ -144,15 +181,46 @@ export function EntityEditor({
     schema = schemas.professionalSchema;
     title = 'profissional';
     fields = [
-      { name: 'name', label: 'Nome completo' },
+      {
+        name: 'name',
+        label: 'Nome completo',
+        heading: 'Dados cadastrais',
+        normalize: schemas.registryText,
+      },
+      { name: 'registration.tax_id', label: 'CPF ou CNPJ' },
+      { name: 'registration.email', label: 'E-mail profissional', type: 'email' },
+      { name: 'registration.company', label: 'Nome da empresa', normalize: schemas.registryText },
+      {
+        name: 'registration.council',
+        label: 'Conselho de classe e número de registro',
+        normalize: schemas.registryText,
+      },
+      { name: 'registration.admission', label: 'Data de admissão', type: 'date' },
+      {
+        name: 'registration.termination',
+        label: 'Data de desligamento',
+        type: 'date',
+        readOnly: entity?.active !== false,
+        hint:
+          entity?.active !== false ? 'Preenchida ao desligar o profissional na ficha.' : undefined,
+      },
+      {
+        name: 'unit_id',
+        label: 'Unidade de atuação',
+        heading: 'Atuação profissional',
+        type: 'select',
+        options: meta.units
+          .filter((u) => !entity || entity.unit_id === u.id)
+          .map((u) => ({ value: u.id, label: u.name })),
+        changed: setSelectedUnit,
+        clearOnChange: ['room_id'],
+      },
       { name: 'specialty', label: 'Especialidade', type: 'select', options: specialtyOptions },
       {
         name: 'room_id',
         label: 'Sala',
         type: 'select',
-        options: options(
-          lookups.rooms.filter((r: any) => r.active !== false || r.id === entity?.room_id),
-        ),
+        options: options(rooms.filter((r: any) => r.active !== false || r.id === entity?.room_id)),
       },
       {
         name: 'contract',
@@ -173,9 +241,17 @@ export function EntityEditor({
       },
       {
         name: 'competencies',
-        label: 'Competências',
-        type: 'tags',
-        hint: 'Separe por vírgulas. A clínica deve conferir os certificados.',
+        label: 'Subespecialidades e competências',
+        type: 'multiselect',
+        options: [
+          ...new Map<string, string>([
+            ...(entity?.competencies || []).map((v: string) => [v, v]),
+            ...(catalog.data?.data || [])
+              .filter((c) => c.offered || entity?.competencies?.includes(c.code))
+              .map((c) => [c.code, c.name]),
+          ]).entries(),
+        ].map(([value, label]) => ({ value, label })),
+        hint: 'Cadastre as terapias em Configurações → Subespecialidades e competências.',
       },
       { name: 'metadata.min_age', label: 'Idade mínima atendida (anos)', type: 'number' },
       { name: 'metadata.max_age', label: 'Idade máxima atendida (anos)', type: 'number' },
@@ -200,12 +276,32 @@ export function EntityEditor({
         hint: 'Com DDI e DDD, ex.: +55 11 91234-5678. A IA avisa por aqui quando agenda, remarca ou cancela.',
       },
       { name: 'metadata.assistant_names', label: 'Assistentes terapêuticas da sala', type: 'tags' },
+      {
+        name: 'registration.modules',
+        label: 'Módulos liberados no G4',
+        heading: 'Permissões de acesso',
+        type: 'multiselect',
+        options: clinicianModules.map((value) => ({ value, label: sectionInfo[value].title })),
+        hint: 'Aplicado à conta clínica vinculada em Usuários e acessos. Meu perfil fica disponível para a gestão da conta.',
+      },
+      {
+        name: 'registration.systems',
+        label: 'Sistemas externos autorizados',
+        type: 'tags',
+        hint: 'Separe os nomes por vírgula. O provisionamento de contas é feito em cada sistema externo.',
+      },
     ];
     defaults = {
       unit_id: unitId,
       name: entity?.name || '',
       specialty: entity?.specialty || '',
       room_id: entity?.room_id || '',
+      registration: {
+        modules: [...clinicianModules],
+        systems: [],
+        termination: '',
+        ...entity?.registration,
+      },
       contract: entity?.contract || 'PJ',
       hourly_rate: entity?.hourly_rate ?? '',
       competencies: entity?.competencies || [],
@@ -262,11 +358,12 @@ export function EntityEditor({
       {
         name: 'duration',
         label: 'Duração (minutos)',
-        type: 'select',
-        options: Array.from(
-          { length: Math.floor(rules.max_clinic_duration / rules.slot_minutes) },
-          (_, i) => (i + 1) * rules.slot_minutes,
-        ).map((m) => ({ value: String(m), label: m + ' minutos' })),
+        type: 'number',
+        step: '1',
+        hint:
+          'De 15 a ' +
+          rules.max_clinic_duration +
+          ' minutos. Para exceções ao contrato, informe a justificativa.',
       },
       {
         name: 'occurrences',
@@ -548,6 +645,11 @@ export function EntityEditor({
   }
   return (
     <Dialog title={(entity ? 'Editar ' : 'Cadastrar ') + title} onClose={onClose} wide>
+      {(roomsError || catalog.error) && (
+        <p className="error-banner" role="alert">
+          {roomsError || catalog.error}
+        </p>
+      )}
       <SchemaForm
         schema={schema}
         fields={fields}

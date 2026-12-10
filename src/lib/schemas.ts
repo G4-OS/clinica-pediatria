@@ -1,3 +1,4 @@
+import { clinicianModules } from './professional-access';
 import { workHoursSchema } from './clinic-rules';
 import { z } from 'zod';
 // Especialidades vêm da tabela specialties de cada clínica; aqui só o formato do código e os nomes padrão (atualizados pela sessão).
@@ -104,9 +105,57 @@ export const patientSchema = z
       }),
   })
   .strict();
+export const registryText = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+const registeredName = z
+  .string()
+  .max(500)
+  .transform(registryText)
+  .pipe(z.string().min(2, 'Informe ao menos dois caracteres.'));
+export function validCnpj(value: string) {
+  if (!/^[A-Z0-9]{12}\d{2}$/.test(value) || /^(.)\1+$/.test(value)) return false;
+  for (const length of [12, 13]) {
+    let sum = 0;
+    for (let i = 0; i < length; i++)
+      sum += (value.charCodeAt(i) - 48) * (2 + ((length - i - 1) % 8));
+    const remainder = sum % 11;
+    if (Number(value[length]) !== (remainder < 2 ? 0 : 11 - remainder)) return false;
+  }
+  return true;
+}
+export const registrationSchema = z
+  .object({
+    tax_id: z
+      .string()
+      .trim()
+      .max(22)
+      .transform((v) => v.toUpperCase().replace(/[.\/\s-]/g, ''))
+      .refine((v) => validCpf(v) || validCnpj(v), 'CPF ou CNPJ inválido.'),
+    email: z.string().trim().pipe(z.email('Informe um e-mail válido.')),
+    company: registeredName,
+    council: registeredName,
+    admission: date,
+    termination: z.union([date, z.literal('')]).default(''),
+    systems: z.array(registeredName).max(30).default([]),
+    modules: z
+      .array(z.enum(clinicianModules))
+      .max(clinicianModules.length)
+      .default([...clinicianModules]),
+  })
+  .strict()
+  .refine((d) => !d.termination || d.termination >= d.admission, {
+    path: ['termination'],
+    message: 'O desligamento deve ocorrer a partir da admissão.',
+  });
 export const professionalSchema = z
   .object({
-    name: text,
+    registration: registrationSchema,
+    name: registeredName,
     specialty: specialtyCode,
     unit_id: uuid,
     room_id: uuid,
@@ -121,7 +170,7 @@ export const professionalSchema = z
         work_days: z.array(z.coerce.number().int().min(0).max(6)).default([1, 2, 3, 4, 5, 6]),
         // Horário próprio por dia (opcional); sem ele, vale o expediente da unidade.
         work_hours: workHoursSchema,
-        assistant_names: z.array(z.string().max(100)).default([]),
+        assistant_names: z.array(registeredName).default([]),
         pj_documents_confirmed: z.boolean().default(false),
         pj_documents_evidence: z.string().max(2000).optional(),
         certifications: z
@@ -166,7 +215,7 @@ export const appointmentSchema = z
     /** Especialidade do atendimento: a principal do profissional (padrão) ou uma alternativa dele. */
     specialty: z.union([specialtyCode, z.literal('')]).optional(),
     starts_at: z.iso.datetime({ offset: true }),
-    duration: z.coerce.number().int().min(15).max(240),
+    duration: z.coerce.number().int().min(15).max(480),
     location: z.enum(['CLINIC', 'HOME']).default('CLINIC'),
     occurrences: z.coerce.number().int().min(1).max(12).default(1),
     appointment_kind: z

@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { checkExtraConstraints, appointmentHooks } from './scheduling';
+import { assertSessionCapacity, checkExtraConstraints, appointmentHooks } from './scheduling';
 import { assertLedgerEditable } from './operational-lifecycle';
 import { recordVersion, ensureBaseline } from './lifecycle';
 import { assertSpecialties, isSharedSpecialty, professionalSpecialties } from './specialties';
@@ -77,6 +77,24 @@ async function validateRelations(
   }
   if (resource === 'professionals') {
     const m = data.metadata as Record<string, any>;
+    if (
+      data.registration &&
+      (data.registration as z.infer<typeof s.registrationSchema>).termination
+    ) {
+      const current =
+        existingId &&
+        (
+          await c.query('SELECT active FROM professionals WHERE tenant_id=$1 AND id=$2', [
+            ctx.tenantId,
+            existingId,
+          ])
+        ).rows[0];
+      if (!current || current.active)
+        throw new ApiError(
+          422,
+          'Use o desligamento na ficha do profissional para encerrar o vínculo.',
+        );
+    }
     if (m.max_age < m.min_age) throw new ApiError(422, 'Faixa etária inválida.');
   }
 
@@ -139,6 +157,16 @@ async function validateRelations(
       if (cur?.room_id !== data.room_id)
         throw new ApiError(422, 'Sala desativada. Escolha uma sala ativa.');
     }
+    if (
+      !existingId &&
+      !(
+        await c.query('SELECT 1 FROM units WHERE id=$1 AND tenant_id=$2 AND active', [
+          data.unit_id,
+          ctx.tenantId,
+        ])
+      ).rowCount
+    )
+      throw new ApiError(422, 'Escolha uma unidade ativa.');
     if (room.unit_id !== data.unit_id) throw new ApiError(422, 'Sala de outra unidade.');
     if (room.capacity > 1 && !(await isSharedSpecialty(ctx.tenantId, String(data.specialty), c)))
       throw new ApiError(
@@ -237,12 +265,15 @@ export async function createWithClient(
   const parsed = schemas[key].parse(input);
   const data = { ...parsed } as Record<string, unknown>;
   {
+    if (resource === 'professionals') delete (data.metadata as Record<string, unknown>).user_id;
     await validateRelations(c, ctx, resource, data);
     const columns = Object.keys(data);
     const values = [
       ctx.tenantId,
       ...columns.map((k) =>
-        ['metadata', 'rules', 'questions'].includes(k) ? JSON.stringify(data[k]) : data[k],
+        ['metadata', 'rules', 'questions', 'registration'].includes(k)
+          ? JSON.stringify(data[k])
+          : data[k],
       ),
     ];
     const {
@@ -281,7 +312,10 @@ export async function update(ctx: Context, resource: string, id: string, input: 
   const envelope = z
     .object({
       version: z.number().int().positive(),
-      data: schemas[key],
+      data:
+        key === 'professionals'
+          ? s.professionalSchema.partial({ registration: true })
+          : schemas[key],
       reason: z.string().trim().max(3000).optional(),
     })
     .strict()
@@ -290,6 +324,18 @@ export async function update(ctx: Context, resource: string, id: string, input: 
   const updated = await transaction(async (c) => {
     const current = await scopeRow(c, ctx, tableMap[resource], id, true);
     version(current, envelope.version);
+    if (resource === 'professionals') {
+      const metadata = data.metadata as Record<string, unknown>;
+      // A conta vinculada é administrada em Usuários e acessos.
+      if (current.metadata.user_id) metadata.user_id = current.metadata.user_id;
+      else delete metadata.user_id;
+      if (
+        current.active === false &&
+        data.registration &&
+        !(data.registration as z.infer<typeof s.registrationSchema>).termination
+      )
+        throw new ApiError(422, 'Informe a data de desligamento para o vínculo encerrado.');
+    }
     if (
       resource === 'insurers' &&
       JSON.stringify(current.rules) !== JSON.stringify(data.rules) &&
@@ -314,7 +360,9 @@ export async function update(ctx: Context, resource: string, id: string, input: 
       id,
       envelope.version,
       ...columns.map((k) =>
-        ['metadata', 'rules', 'questions'].includes(k) ? JSON.stringify(data[k]) : data[k],
+        ['metadata', 'rules', 'questions', 'registration'].includes(k)
+          ? JSON.stringify(data[k])
+          : data[k],
       ),
     ];
     const {
@@ -491,6 +539,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
           [ctx.tenantId, id],
         )
       ).rows;
+      if (!managers.includes(ctx.role)) delete row.registration;
       if (!financeRoles.includes(ctx.role)) {
         delete row.hourly_rate;
         const m = row.metadata;
@@ -643,24 +692,17 @@ export async function createAppointmentsWithClient(
     await checkExtraConstraints(c, ctx, prof, pat, start, end);
     if (insurer.rules.contract_end && localDate(start, tz) > insurer.rules.contract_end)
       throw new ApiError(422, 'O contrato do plano termina antes da sessão.');
-    const {
-      rows: [conflict],
-    } = await c.query(
-      `SELECT count(*) FILTER(WHERE professional_id=$2)::int AS professional_count,count(*) FILTER(WHERE room_id=$3 AND location='CLINIC')::int AS room_count,count(*) FILTER(WHERE patient_id=$4)::int AS patient_count FROM appointments WHERE tenant_id=$1 AND status NOT IN('CANCELLED','ABSENT') AND starts_at<$6 AND ends_at>$5 AND (professional_id=$2 OR room_id=$3 OR patient_id=$4)`,
-      [ctx.tenantId, prof.id, room.id, pat.id, start, end],
+    await assertSessionCapacity(
+      c,
+      ctx.tenantId,
+      prof.id,
+      room,
+      pat.id,
+      specialty,
+      d.location,
+      start,
+      end,
     );
-    if (
-      conflict.patient_count ||
-      (!home && conflict.room_count >= room.capacity) ||
-      conflict.professional_count >=
-        (home ? 1 : (await isSharedSpecialty(ctx.tenantId, specialty, c)) ? room.capacity : 1)
-    )
-      throw new ApiError(
-        409,
-        'Conflito de paciente, profissional ou capacidade da sala em ' +
-          start.toLocaleString('pt-BR', { timeZone: tz }) +
-          '.',
-      );
     const {
       rows: [row],
     } = await c.query(
@@ -817,15 +859,16 @@ export async function appointmentEvent(ctx: Context, id: string, input: unknown)
           `A sessão só pode ser iniciada a partir de ${early_start_minutes} min antes do horário.`,
         );
       const { rowCount } = await c.query(
-        "SELECT id FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND status='IN_PROGRESS' AND id<>$3 AND NOT($4::boolean AND starts_at=$5 AND ends_at=$6 AND room_id=$7)",
+        "SELECT id FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND status='IN_PROGRESS' AND id<>$3 AND NOT($4::boolean AND starts_at=$5 AND ends_at=$6 AND room_id=$7 AND location='CLINIC' AND specialty=$8)",
         [
           ctx.tenantId,
           a.professional_id,
           id,
-          await isSharedSpecialty(ctx.tenantId, a.specialty, c),
+          a.location === 'CLINIC' && (await isSharedSpecialty(ctx.tenantId, a.specialty, c)),
           a.starts_at,
           a.ends_at,
           a.room_id,
+          a.specialty,
         ],
       );
       if (rowCount)

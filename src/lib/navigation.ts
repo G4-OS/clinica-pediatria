@@ -184,8 +184,9 @@ export function isSection(value: string): value is Section {
 }
 
 /** O perfil é sempre acessível; as demais páginas dependem do papel do usuário. */
-export function sectionAllowed(section: string, role: string): boolean {
+export function sectionAllowed(section: string, role: string, modules?: string[]): boolean {
   if (section === 'perfil') return true;
+  if (role === 'CLINICIAN' && modules && !modules.includes(section)) return false;
   const allowed = roleSections[role];
   if (!allowed) return false;
   return allowed === '*' || allowed.includes(section as Section);

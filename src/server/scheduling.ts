@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { isSharedSpecialty } from './specialties';
+import { capacityConflict } from '@/lib/session-capacity';
+import { professionalSpecialties, isSharedSpecialty } from './specialties';
 import type { PoolClient } from 'pg';
 import { transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
@@ -8,6 +9,38 @@ import { unitRules, unitTimezone } from './clinic-rules';
 import { localDate, localMinutes, localWeekday } from '@/lib/timezone';
 import { fitsDay, outsideHoursMessage } from '@/lib/clinic-rules';
 import { audit, scopeRow, version, receptionRoles, managers } from './repository';
+export async function assertSessionCapacity(
+  c: PoolClient,
+  tenant: string,
+  professional: string,
+  room: { id: string; capacity: number },
+  patient: string,
+  specialty: string,
+  location: string,
+  start: Date,
+  end: Date,
+  ignore?: string,
+) {
+  const { rows } = await c.query(
+    "SELECT professional_id,room_id,patient_id,specialty,location,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND (professional_id=$2 OR room_id=$3 OR patient_id=$4) AND starts_at<$6 AND ends_at>$5 AND status NOT IN('CANCELLED','ABSENT') AND ($7::uuid IS NULL OR id<>$7)",
+    [tenant, professional, room.id, patient, start, end, ignore || null],
+  );
+  const message = capacityConflict(
+    {
+      professional_id: professional,
+      room_id: room.id,
+      patient_id: patient,
+      specialty,
+      location,
+      starts_at: start,
+      ends_at: end,
+    },
+    rows,
+    room.capacity,
+    await isSharedSpecialty(tenant, specialty, c),
+  );
+  if (message) throw new ApiError(409, 'Conflito de horário. ' + message);
+}
 export async function checkExtraConstraints(
   c: PoolClient,
   ctx: Context,
@@ -164,7 +197,8 @@ export async function rescheduleAppointment(ctx: Context, unit: string, input: u
       professional_id: z.uuid(),
       starts_at: z.iso.datetime({ offset: true }),
       duration: z.number().int().min(15).max(480),
-      reason: z.string().min(10),
+      override_duration: z.boolean().default(false),
+      reason: z.string().trim().min(10),
     })
     .strict()
     .parse(input);
@@ -180,7 +214,8 @@ export async function rescheduleAppointment(ctx: Context, unit: string, input: u
       !prof.active ||
       prof.unit_id !== unit ||
       room.unit_id !== unit ||
-      !pat.metadata.specialties?.includes(prof.specialty)
+      !pat.metadata.specialties?.includes(a.specialty) ||
+      !(await professionalSpecialties(c, ctx.tenantId, prof)).includes(a.specialty)
     )
       throw new ApiError(422, 'Profissional incompatível com a unidade ou o pedido.');
     const start = new Date(d.starts_at),
@@ -210,22 +245,24 @@ export async function rescheduleAppointment(ctx: Context, unit: string, input: u
       ctx.tenantId,
       pat.insurer_id,
     ]);
-    if (insurer.rules.duration !== d.duration)
+    if (
+      !d.override_duration &&
+      (home ? d.duration % insurer.rules.duration !== 0 : insurer.rules.duration !== d.duration)
+    )
       throw new ApiError(422, 'A duração deve seguir o contrato do plano.');
     await checkExtraConstraints(c, ctx, prof, pat, start, end, a.id);
-    const {
-      rows: [conflict],
-    } = await c.query(
-      `SELECT count(*) FILTER(WHERE professional_id=$2)::int AS pc,count(*) FILTER(WHERE room_id=$3 AND location='CLINIC')::int AS rc,count(*) FILTER(WHERE patient_id=$4)::int AS patient FROM appointments WHERE tenant_id=$1 AND id<>$7 AND status NOT IN('CANCELLED','ABSENT') AND starts_at<$6 AND ends_at>$5 AND (professional_id=$2 OR room_id=$3 OR patient_id=$4)`,
-      [ctx.tenantId, prof.id, room.id, pat.id, start, end, a.id],
+    await assertSessionCapacity(
+      c,
+      ctx.tenantId,
+      prof.id,
+      room,
+      pat.id,
+      a.specialty,
+      a.location,
+      start,
+      end,
+      a.id,
     );
-    if (
-      conflict.patient ||
-      conflict.rc >= room.capacity ||
-      conflict.pc >=
-        ((await isSharedSpecialty(ctx.tenantId, prof.specialty, c)) ? room.capacity : 1)
-    )
-      throw new ApiError(409, 'Conflito de horário ou capacidade.');
     const {
       rows: [updated],
     } = await c.query(
@@ -340,6 +377,8 @@ export async function transferProfessional(ctx: Context, unit: string, input: un
       "SELECT * FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND starts_at>now() AND status IN('SCHEDULED','ARRIVED') ORDER BY starts_at FOR UPDATE",
       [ctx.tenantId, from.id],
     );
+    const rules = await unitRules(ctx.tenantId, unit, c),
+      destinationSpecialties = await professionalSpecialties(c, ctx.tenantId, to);
     for (const a of future) {
       const pat = await scopeRow(c, ctx, 'patients', a.patient_id);
       await checkExtraConstraints(
@@ -351,20 +390,35 @@ export async function transferProfessional(ctx: Context, unit: string, input: un
         new Date(a.ends_at),
         a.id,
       );
-      const {
-        rows: [r],
-      } = await c.query(
-        "SELECT count(*) FILTER(WHERE professional_id=$2)::int AS pc,count(*) FILTER(WHERE room_id=$3 AND location='CLINIC')::int AS rc FROM appointments WHERE tenant_id=$1 AND id<>$6 AND status NOT IN('CANCELLED','ABSENT') AND starts_at<$5 AND ends_at>$4 AND (professional_id=$2 OR room_id=$3)",
-        [ctx.tenantId, to.id, room.id, a.starts_at, a.ends_at, a.id],
-      );
+      const start = new Date(a.starts_at),
+        end = new Date(a.ends_at);
       if (
-        r.rc >= room.capacity ||
-        r.pc >= ((await isSharedSpecialty(ctx.tenantId, to.specialty, c)) ? room.capacity : 1)
+        !destinationSpecialties.includes(a.specialty) ||
+        !fitsDay(
+          rules,
+          localWeekday(start, rules.timezone),
+          localMinutes(start, rules.timezone),
+          (+end - +start) / 60000,
+          a.location === 'HOME',
+          to.metadata.work_hours,
+        )
       )
         throw new ApiError(
-          409,
-          'Transferência bloqueada por conflito. Remarque as sessões antes de desligar.',
+          422,
+          'Sessão incompatível com a especialidade ou expediente do destino. Remarque antes da transferência.',
         );
+      await assertSessionCapacity(
+        c,
+        ctx.tenantId,
+        to.id,
+        room,
+        pat.id,
+        a.specialty,
+        a.location,
+        start,
+        end,
+        a.id,
+      );
       await c.query(
         'UPDATE appointments SET professional_id=$3,room_id=$4,version=version+1 WHERE tenant_id=$1 AND id=$2',
         [ctx.tenantId, a.id, to.id, room.id],
@@ -393,7 +447,7 @@ export async function transferProfessional(ctx: Context, unit: string, input: un
         );
     }
     await c.query(
-      "UPDATE professionals SET active=false,metadata=metadata||jsonb_build_object('transferred_to',$3::text),version=version+1 WHERE tenant_id=$1 AND id=$2",
+      "UPDATE professionals SET active=false,registration=CASE WHEN registration IS NULL THEN NULL ELSE registration || jsonb_build_object('termination',(now() AT TIME ZONE unit_tz(tenant_id,unit_id))::date::text) END,metadata=metadata||jsonb_build_object('transferred_to',$3::text),version=version+1 WHERE tenant_id=$1 AND id=$2",
       [ctx.tenantId, from.id, to.id],
     );
     if (from.metadata.user_id)

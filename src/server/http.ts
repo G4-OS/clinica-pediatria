@@ -1,3 +1,4 @@
+import { capacityConflict } from '@/lib/session-capacity';
 import {
   clock,
   dayTimes,
@@ -75,6 +76,8 @@ export async function uploadDocument(req: NextRequest, ctx: Context) {
     throw new ApiError(422, 'O documento precisa ser um PDF.');
   if (patientId) {
     uuid.parse(patientId);
+    if (ctx.modules && !ctx.modules.includes('pacientes'))
+      throw new ApiError(403, 'Prontuário não liberado.');
     await clinicalAccess(ctx, patientId);
     const [p] = await query('SELECT unit_id FROM patients WHERE tenant_id=$1 AND id=$2', [
       ctx.tenantId,
@@ -114,6 +117,8 @@ export async function downloadDocument(ctx: Context, id: string) {
   return transaction(async (c) => {
     const d = await scopeRow(c, ctx, 'documents', id);
     if (d.deleted_at) throw new ApiError(404, 'Documento removido.');
+    if (ctx.modules && !ctx.modules.includes(d.patient_id ? 'pacientes' : 'profissionais'))
+      throw new ApiError(403, 'Acesso a este documento não liberado.');
     if (d.patient_id) await clinicalAccess(ctx, d.patient_id);
     else if (d.professional_id) {
       permit(ctx, d.document_kind === 'CERTIFICATE' ? readRoles.professionals : financeRoles);
@@ -185,8 +190,8 @@ export async function availability(ctx: Context, params: URLSearchParams) {
     `SELECT p.id,p.name,p.specialty,p.competencies,p.room_id,r.name AS room_name,r.capacity,coalesce((SELECT s.shared_room FROM specialties s WHERE s.tenant_id=p.tenant_id AND s.code=p.specialty),false) AS shared_room,coalesce((p.metadata->>'min_age')::int,0) AS min_age,coalesce((p.metadata->>'max_age')::int,120) AS max_age,coalesce(p.metadata->'work_days','[1,2,3,4,5,6]'::jsonb) AS work_days,p.metadata->'work_hours' AS work_hours,coalesce(p.metadata->'certifications','[]'::jsonb) AS certifications FROM professionals p JOIN rooms r ON r.id=p.room_id AND r.tenant_id=p.tenant_id WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.specialty=$3 AND p.active=true ORDER BY p.name`,
     [ctx.tenantId, unit, specialty],
   );
-  const sessions = await query(
-    "SELECT professional_id,CASE WHEN location='CLINIC' THEN room_id END AS room_id,patient_id,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND unit_id=$2 AND (starts_at AT TIME ZONE $4)::date=$3 AND status NOT IN('CANCELLED','ABSENT')",
+  const sessions = await query<Parameters<typeof capacityConflict>[1][number]>(
+    "SELECT professional_id,room_id,specialty,location,patient_id,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND unit_id=$2 AND (starts_at AT TIME ZONE $4)::date=$3 AND status NOT IN('CANCELLED','ABSENT')",
     [ctx.tenantId, unit, date, rules.timezone],
   );
   const weekday = weekdayOf(date);
@@ -252,9 +257,20 @@ export async function availability(ctx: Context, params: URLSearchParams) {
               (!params.get('patient') ||
                 !overlaps.some((a) => a.patient_id === params.get('patient'))) &&
               start > new Date() &&
-              overlaps.filter((a) => a.professional_id === p.id).length <
-                (p.shared_room ? p.capacity : 1) &&
-              overlaps.filter((a) => a.room_id === p.room_id).length < p.capacity;
+              !capacityConflict(
+                {
+                  professional_id: p.id,
+                  room_id: p.room_id,
+                  patient_id: params.get('patient'),
+                  specialty: p.specialty,
+                  location: 'CLINIC',
+                  starts_at: start,
+                  ends_at: end,
+                },
+                overlaps,
+                p.capacity,
+                p.shared_room,
+              );
           return { time, available };
         }),
       })),

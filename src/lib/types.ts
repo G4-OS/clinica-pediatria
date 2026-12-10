@@ -8,6 +8,7 @@ export type Meta = {
     role: string;
     tenantId: string;
     userId: string;
+    modules?: string[];
     mustChangePassword?: boolean;
   };
   /** rules já combina clínica + unidade; own_hours indica horário próprio da unidade. */

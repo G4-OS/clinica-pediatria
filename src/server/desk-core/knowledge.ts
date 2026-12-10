@@ -10,7 +10,13 @@ import { scenarioToDeskCore } from './sync';
 const ORIGIN_PREFIX = 'integrar:';
 
 function requireCore() {
-  if (!deskCoreConfig().configured)
+  const cfg = deskCoreConfig();
+  if (cfg.enabled && !cfg.url)
+    throw new ApiError(
+      503,
+      'Confira DESK_CORE_URL. Informe a URL completa do endpoint MCP da clínica.',
+    );
+  if (!cfg.configured)
     throw new ApiError(
       503,
       'O Desk Core não está configurado (AI_ENGINE=desk-core e as variáveis DESK_CORE_* no .env).',
@@ -36,7 +42,9 @@ export async function scenariosDeployment(tenantId: string) {
     [tenantId],
   );
   const remote: any[] = await deskCore('listar_cenarios', {});
-  const byRef = new Map(remote.filter((r) => r.referencia_externa).map((r) => [r.referencia_externa, r]));
+  const byRef = new Map(
+    remote.filter((r) => r.referencia_externa).map((r) => [r.referencia_externa, r]),
+  );
   return {
     cenarios: local.map((s) => {
       const r = byRef.get(s.id);
@@ -119,7 +127,8 @@ export async function removeKnowledge(origem: string) {
 /** Pergunta de teste: responde só com o que está na base e mostra os trechos usados. */
 export async function askKnowledge(pergunta: string) {
   requireCore();
-  if (!pergunta?.trim() || pergunta.trim().length < 3) throw new ApiError(422, 'Escreva a pergunta.');
+  if (!pergunta?.trim() || pergunta.trim().length < 3)
+    throw new ApiError(422, 'Escreva a pergunta.');
   const r: any = await deskCore('perguntar_conhecimento', { pergunta: pergunta.trim() });
   return {
     resposta: r.resposta ?? null,

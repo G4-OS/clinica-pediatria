@@ -1,3 +1,4 @@
+import { registryText } from '@/lib/schemas';
 import type { PoolClient } from 'pg';
 import { readSheet } from 'read-excel-file/node';
 import writeXlsxFile from 'write-excel-file/node';
@@ -52,6 +53,16 @@ const columns: Record<ImportKind, Column[]> = {
       example: 'Sala 1',
       hint: 'Cadastre as salas antes, em Configurações → Salas e capacidade.',
     },
+    { key: 'tax_id', label: 'CPF ou CNPJ', required: true, example: '52998224725' },
+    {
+      key: 'email',
+      label: 'E-mail profissional',
+      required: true,
+      example: 'profissional@example.org',
+    },
+    { key: 'company', label: 'Nome da empresa', required: true, example: 'Clínica Modelo' },
+    { key: 'council', label: 'Conselho e registro', required: true, example: 'CRFa 12345' },
+    { key: 'admission', label: 'Data de admissão', required: true, example: '01/10/2026' },
     { key: 'contract', label: 'Vínculo (PJ ou CLT)', required: true, example: 'PJ' },
     { key: 'hourly_rate', label: 'Valor da hora (R$)', required: true, example: 90 },
     { key: 'min_age', label: 'Idade mínima atendida', example: 0 },
@@ -236,7 +247,7 @@ async function loadRefs(c: PoolClient, ctx: Context, kind: ImportKind): Promise<
       : kind === 'professionals'
         ? (
             await q('SELECT name,unit_id FROM professionals WHERE tenant_id=$1', [ctx.tenantId])
-          ).map((r) => norm(r.name) + '|' + r.unit_id)
+          ).map((r) => norm(registryText(r.name)) + '|' + r.unit_id)
         : (
             await q('SELECT name,birth_date::text AS birth FROM patients WHERE tenant_id=$1', [
               ctx.tenantId,
@@ -302,7 +313,7 @@ function toInput(kind: ImportKind, row: Record<string, unknown>, refs: Refs) {
       return n;
     });
     return {
-      key: norm(row.name) + '|' + unitId,
+      key: norm(registryText(text(row.name))) + '|' + unitId,
       input: {
         name: req('name', 'Nome completo'),
         specialty: lookup(
@@ -322,6 +333,13 @@ function toInput(kind: ImportKind, row: Record<string, unknown>, refs: Refs) {
           'Sala',
           'Cadastre a sala nesta unidade antes de importar.',
         ),
+        registration: {
+          tax_id: text(row.tax_id),
+          email: text(row.email),
+          company: text(row.company),
+          council: text(row.council),
+          admission: date(row.admission, 'Admissão', true),
+        },
         contract,
         hourly_rate: number(row.hourly_rate, 'Valor da hora', true),
         competencies: list(row.competencies),

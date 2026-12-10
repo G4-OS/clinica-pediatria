@@ -67,7 +67,9 @@ export type DayHours = z.infer<typeof dayHoursSchema>;
 export type WeekHours = (DayHours | null)[];
 export type ClinicRules = z.infer<typeof clinicRulesSchema>;
 /** Horário de trabalho do profissional por dia (professionals.metadata.work_hours). */
-export type WorkHours = Partial<Record<string, { start: string; end: string }>>;
+export type WorkHours = Partial<
+  Record<string, { start: string; end: string; breaks?: { start: string; end: string }[] }>
+>;
 
 const weekday = { open: '08:00', close: '18:00', break_start: '12:00', break_end: '13:00' };
 const home = { open: '07:00', close: '20:00' };
@@ -104,7 +106,31 @@ export const workHoursSchema = z
   .record(
     z.string().regex(/^[0-6]$/),
     z
-      .object({ start: time, end: time })
+      .object({
+        start: time,
+        end: time,
+        breaks: z
+          .array(z.object({ start: time, end: time }))
+          .max(16)
+          .optional(),
+      })
+      .superRefine((h, ctx) => {
+        const sorted = [...(h.breaks || [])].sort((a, b) => a.start.localeCompare(b.start));
+        if (
+          sorted.some(
+            (b, i) =>
+              b.start < h.start ||
+              b.end > h.end ||
+              b.end <= b.start ||
+              (i > 0 && sorted[i - 1].end > b.start),
+          )
+        )
+          ctx.addIssue({
+            code: 'custom',
+            message:
+              'Confira os intervalos. Cada pausa deve caber no turno e ter horários distintos das demais.',
+          });
+      })
       .strict()
       .refine((h) => minutes(h.end) > minutes(h.start), 'O fim precisa ser depois do início.'),
   )
@@ -174,6 +200,12 @@ export function fitsDay(
 ) {
   const w = dayWindow(rules, day, isHome, workHours);
   if (!w || start < w.open || start + duration > w.close) return false;
+  if (
+    workHours?.[String(day)]?.breaks?.some(
+      (b) => start < minutes(b.end) && start + duration > minutes(b.start),
+    )
+  )
+    return false;
   return !(w.breakStart !== null && start < w.breakEnd! && start + duration > w.breakStart);
 }
 

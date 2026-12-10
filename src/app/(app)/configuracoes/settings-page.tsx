@@ -36,7 +36,7 @@ type Tab =
 const tabs: [Tab, string][] = [
   ['units', 'Unidades'],
   ['specialties', 'Especialidades'],
-  ['competencies', 'Competências'],
+  ['competencies', 'Subespecialidades e competências'],
   ['queues', 'Filas de atendimento'],
   ['insurers', 'Planos e regras'],
   ['rooms', 'Salas e capacidade'],

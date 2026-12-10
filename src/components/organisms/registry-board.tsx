@@ -97,7 +97,7 @@ const config: Record<
     ],
   },
   competencies: {
-    title: 'Competências',
+    title: 'Subespecialidades e competências',
     noun: 'competência',
     intro:
       'Métodos, abordagens e perfis atendidos. A IA usa os sinônimos para reconhecer o que o laudo pede e escolher o profissional. "Não oferecido" marca serviços que a clínica não faz, como equoterapia.',

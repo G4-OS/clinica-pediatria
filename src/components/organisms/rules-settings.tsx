@@ -378,27 +378,47 @@ function WeekEditor({
                   </td>
                   {withBreak && (
                     <td>
-                      <div className="week-break">
-                        <input
-                          type="time"
-                          className="input"
-                          step={300}
-                          aria-label={`Início do intervalo · ${name} · ${label}`}
-                          value={h.break_start || ''}
-                          onChange={(e) =>
-                            update(day, { ...h, break_start: e.target.value || null })
-                          }
-                        />
-                        <span className="muted">às</span>
-                        <input
-                          type="time"
-                          className="input"
-                          step={300}
-                          aria-label={`Fim do intervalo · ${name} · ${label}`}
-                          value={h.break_end || ''}
-                          onChange={(e) => update(day, { ...h, break_end: e.target.value || null })}
-                        />
-                      </div>
+                      {h.break_start == null && h.break_end == null ? (
+                        <Button
+                          variant="secondary"
+                          onClick={() => update(day, { ...h, break_start: '', break_end: '' })}
+                        >
+                          Adicionar intervalo
+                        </Button>
+                      ) : (
+                        <div className="week-break">
+                          <input
+                            type="time"
+                            className="input"
+                            step={300}
+                            aria-label={`Início do intervalo · ${name} · ${label}`}
+                            value={h.break_start || ''}
+                            onChange={(e) =>
+                              update(day, { ...h, break_start: e.target.value || null })
+                            }
+                          />
+                          <span className="muted">às</span>
+                          <input
+                            type="time"
+                            className="input"
+                            step={300}
+                            aria-label={`Fim do intervalo · ${name} · ${label}`}
+                            value={h.break_end || ''}
+                            onChange={(e) =>
+                              update(day, { ...h, break_end: e.target.value || null })
+                            }
+                          />
+                          <Button
+                            variant="secondary"
+                            aria-label={'Remover intervalo · ' + name + ' · ' + label}
+                            onClick={() =>
+                              update(day, { ...h, break_start: null, break_end: null })
+                            }
+                          >
+                            Remover
+                          </Button>
+                        </div>
+                      )}
                     </td>
                   )}
                 </>

@@ -8,14 +8,32 @@ import { ApiError } from '@/lib/errors';
 
 export function deskCoreConfig() {
   const enabled = process.env.AI_ENGINE === 'desk-core';
+  const raw =
+    process.env.DESK_CORE_URL?.trim() ||
+    (process.env.NODE_ENV === 'production' ? '' : 'http://127.0.0.1:4100/mcp');
+  let url = '';
+  try {
+    const parsed = new URL(raw);
+    if (
+      ['https:', 'http:'].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash
+    )
+      url = parsed.href.replace(/\/$/, '');
+  } catch {
+    /* O painel indica o campo que precisa de correção. */
+  }
   return {
     enabled,
-    url: process.env.DESK_CORE_URL?.trim() || 'http://127.0.0.1:4100/mcp',
+    url,
     apiKey: process.env.DESK_CORE_API_KEY?.trim() || '',
     toolsSecret: process.env.DESK_CORE_TOOLS_SECRET?.trim() || '',
     webhookSecret: process.env.DESK_CORE_WEBHOOK_SECRET?.trim() || '',
     configured:
       enabled &&
+      !!url &&
       !!process.env.DESK_CORE_API_KEY?.trim() &&
       !!process.env.DESK_CORE_TOOLS_SECRET?.trim() &&
       !!process.env.DESK_CORE_WEBHOOK_SECRET?.trim(),
@@ -30,6 +48,11 @@ export const deskCoreRef = (conversationId: string) => 'integrar:' + conversatio
 let cached: { key: string; client: Client } | null = null;
 async function connection() {
   const cfg = deskCoreConfig();
+  if (!cfg.url)
+    throw new ApiError(
+      503,
+      'Confira DESK_CORE_URL. Informe a URL completa do endpoint MCP da clínica.',
+    );
   if (!cfg.configured)
     throw new ApiError(
       503,

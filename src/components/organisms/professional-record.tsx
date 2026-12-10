@@ -132,6 +132,32 @@ export function ProfessionalRecord({
                   </div>
                 )}
               </div>
+              {manager && (
+                <section>
+                  <h3>Dados cadastrais</h3>
+                  {record.registration ? (
+                    <dl>
+                      {Object.entries({
+                        'CPF ou CNPJ': record.registration.tax_id,
+                        'E-mail': record.registration.email,
+                        Empresa: record.registration.company,
+                        'Conselho de classe': record.registration.council,
+                        Admissão: record.registration.admission.split('-').reverse().join('/'),
+                        Desligamento:
+                          record.registration.termination?.split('-').reverse().join('/') ||
+                          'Vínculo em aberto',
+                      }).map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p>Complete os dados em Editar cadastro.</p>
+                  )}
+                </section>
+              )}
               <h3>Dias de atendimento</h3>
               <div className="tags">
                 {(record.metadata?.work_days || [1, 2, 3, 4, 5, 6]).map((d: number) => (

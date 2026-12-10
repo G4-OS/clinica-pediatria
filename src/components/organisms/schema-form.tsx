@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   useForm,
   useWatch,
@@ -20,6 +20,7 @@ export type Field = {
   name: string;
   label: string;
   type?:
+    | 'email'
     | 'text'
     | 'number'
     | 'date'
@@ -32,6 +33,11 @@ export type Field = {
     | 'directory'
     | 'professional-specialty'
     | 'week-hours';
+  heading?: string;
+  normalize?: (value: string) => string;
+  changed?: (value: string) => void;
+  clearOnChange?: string[];
+  readOnly?: boolean;
   options?: { value: string; label: string }[];
   directoryKind?: string;
   unitId?: string;
@@ -54,6 +60,7 @@ export function SchemaForm({
   const [error, setError] = useState('');
   const {
     register,
+    setValue,
     handleSubmit,
     control,
     formState: { errors, isSubmitting },
@@ -75,122 +82,140 @@ export function SchemaForm({
     >
       <div className="form-grid">
         {fields.map((f) => (
-          <div
-            className={
-              'field ' +
-              (['textarea', 'multiselect', 'tags', 'week-hours'].includes(f.type || '')
-                ? 'full'
-                : '')
-            }
-            key={f.name}
-          >
-            <label htmlFor={f.name}>{f.label}</label>
-            {f.type === 'directory' ? (
-              <Controller
-                name={f.name}
-                control={control}
-                render={({ field }) => (
-                  <DirectorySelect
-                    id={f.name}
-                    kind={f.directoryKind || 'patients'}
-                    unitId={f.unitId || ''}
-                    value={field.value || ''}
-                    onChange={field.onChange}
-                  />
-                )}
-              />
-            ) : f.type === 'professional-specialty' ? (
-              <Controller
-                name={f.name}
-                control={control}
-                render={({ field }) => (
-                  <ProfessionalSpecialtyField
-                    id={f.name}
-                    unitId={f.unitId || ''}
-                    control={control}
-                    value={field.value || ''}
-                    onChange={field.onChange}
-                  />
-                )}
-              />
-            ) : f.type === 'week-hours' ? (
-              <Controller
-                name={f.name}
-                control={control}
-                render={({ field }) => (
-                  <WeekHoursInput id={f.name} value={field.value} onChange={field.onChange} />
-                )}
-              />
-            ) : f.type === 'textarea' ? (
-              <textarea className="input" id={f.name} rows={4} {...register(f.name)} />
-            ) : f.type === 'select' ? (
-              <select className="input" id={f.name} {...register(f.name)}>
-                <option value="">Selecione…</option>
-                {f.options?.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            ) : f.type === 'checkbox' ? (
-              <input type="checkbox" id={f.name} {...register(f.name)} />
-            ) : f.type === 'tags' ? (
-              <Controller
-                name={f.name}
-                control={control}
-                render={({ field }) => (
-                  <Input
-                    id={f.name}
-                    value={(field.value || []).join(', ')}
-                    onChange={(e) =>
-                      field.onChange(
-                        e.target.value
-                          .split(',')
-                          .map((x) => x.trim())
-                          .filter(Boolean),
-                      )
-                    }
-                  />
-                )}
-              />
-            ) : f.type === 'multiselect' ? (
-              <Controller
-                name={f.name}
-                control={control}
-                render={({ field }) => (
-                  <div className="check-list">
-                    {f.options?.map((o) => (
-                      <label key={o.value}>
-                        <input
-                          type="checkbox"
-                          checked={(field.value || []).map(String).includes(o.value)}
-                          onChange={(e) =>
-                            field.onChange(
-                              e.target.checked
-                                ? [...(field.value || []), o.value]
-                                : (field.value || []).filter((v: string) => String(v) !== o.value),
-                            )
-                          }
-                        />
-                        {o.label}
-                      </label>
-                    ))}
-                  </div>
-                )}
-              />
-            ) : (
-              <Input
-                type={f.type || 'text'}
-                id={f.name}
-                step={f.step || 'any'}
-                {...register(f.name)}
-              />
-            )}
-            <small>{f.hint}</small>
-            {fieldError(errors, f.name) && (
-              <span className="field-error">{fieldError(errors, f.name)}</span>
-            )}
-          </div>
+          <Fragment key={f.name}>
+            {f.heading && <h3 className="field full">{f.heading}</h3>}
+            <div
+              className={
+                'field ' +
+                (['textarea', 'multiselect', 'tags', 'week-hours'].includes(f.type || '')
+                  ? 'full'
+                  : '')
+              }
+            >
+              <label htmlFor={f.name}>{f.label}</label>
+              {f.type === 'directory' ? (
+                <Controller
+                  name={f.name}
+                  control={control}
+                  render={({ field }) => (
+                    <DirectorySelect
+                      id={f.name}
+                      kind={f.directoryKind || 'patients'}
+                      unitId={f.unitId || ''}
+                      value={field.value || ''}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+              ) : f.type === 'professional-specialty' ? (
+                <Controller
+                  name={f.name}
+                  control={control}
+                  render={({ field }) => (
+                    <ProfessionalSpecialtyField
+                      id={f.name}
+                      unitId={f.unitId || ''}
+                      control={control}
+                      value={field.value || ''}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+              ) : f.type === 'week-hours' ? (
+                <Controller
+                  name={f.name}
+                  control={control}
+                  render={({ field }) => (
+                    <WeekHoursInput id={f.name} value={field.value} onChange={field.onChange} />
+                  )}
+                />
+              ) : f.type === 'textarea' ? (
+                <textarea className="input" id={f.name} rows={4} {...register(f.name)} />
+              ) : f.type === 'select' ? (
+                <select
+                  className="input"
+                  id={f.name}
+                  {...register(f.name, {
+                    onChange: (e) => {
+                      for (const dep of f.clearOnChange || []) setValue(dep, '');
+                      f.changed?.(e.target.value);
+                    },
+                  })}
+                >
+                  <option value="">Selecione…</option>
+                  {f.options?.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : f.type === 'checkbox' ? (
+                <input type="checkbox" id={f.name} {...register(f.name)} />
+              ) : f.type === 'tags' ? (
+                <Controller
+                  name={f.name}
+                  control={control}
+                  render={({ field }) => (
+                    <Input
+                      id={f.name}
+                      defaultValue={(field.value || []).join(', ')}
+                      onChange={(e) =>
+                        field.onChange(
+                          e.target.value
+                            .split(',')
+                            .map((x) => x.trim())
+                            .filter(Boolean),
+                        )
+                      }
+                    />
+                  )}
+                />
+              ) : f.type === 'multiselect' ? (
+                <Controller
+                  name={f.name}
+                  control={control}
+                  render={({ field }) => (
+                    <div className="check-list">
+                      {f.options?.map((o) => (
+                        <label key={o.value}>
+                          <input
+                            type="checkbox"
+                            checked={(field.value || []).map(String).includes(o.value)}
+                            onChange={(e) =>
+                              field.onChange(
+                                e.target.checked
+                                  ? [...(field.value || []), o.value]
+                                  : (field.value || []).filter(
+                                      (v: string) => String(v) !== o.value,
+                                    ),
+                              )
+                            }
+                          />
+                          {o.label}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                />
+              ) : (
+                <Input
+                  type={f.type || 'text'}
+                  id={f.name}
+                  step={f.step || 'any'}
+                  readOnly={f.readOnly}
+                  {...register(f.name, {
+                    onBlur: (e) => {
+                      if (f.normalize) setValue(f.name, f.normalize(e.target.value));
+                    },
+                  })}
+                />
+              )}
+              <small>{f.hint}</small>
+              {fieldError(errors, f.name) && (
+                <span className="field-error">{fieldError(errors, f.name)}</span>
+              )}
+            </div>
+          </Fragment>
         ))}
       </div>
       {error && (
@@ -249,7 +274,7 @@ function ProfessionalSpecialtyField({
   }, [unitId, professionalId]);
   useEffect(() => {
     if (options.length && !options.includes(value)) onChange(options[0]);
-    if (!options.length && value) onChange('');
+    if (!professionalId && value) onChange('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options]);
   return (

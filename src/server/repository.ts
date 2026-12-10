@@ -244,7 +244,9 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
   const columns =
     resource === 'professionals' && ['RECEPTION', 'CLINICIAN', 'AUDIT'].includes(ctx.role)
       ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version'
-      : 'x.*';
+      : resource === 'professionals' && ctx.role === 'FINANCE'
+        ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version,x.hourly_rate,x.metadata'
+        : 'x.*';
   const join =
     resource === 'appointments'
       ? ' JOIN patients p ON p.id=x.patient_id AND p.tenant_id=x.tenant_id JOIN professionals pr ON pr.id=x.professional_id AND pr.tenant_id=x.tenant_id JOIN rooms r ON r.id=x.room_id AND r.tenant_id=x.tenant_id'

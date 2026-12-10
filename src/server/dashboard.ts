@@ -1,5 +1,11 @@
 import { query } from '@/lib/db';
-import { dayCapacity, dayWindow, type ClinicRules, type WorkHours } from '@/lib/clinic-rules';
+import {
+  fitsDay,
+  dayCapacity,
+  dayWindow,
+  type ClinicRules,
+  type WorkHours,
+} from '@/lib/clinic-rules';
 import { unitRules } from './clinic-rules';
 import { assertUnit, type Context } from '@/lib/security';
 import { financeRoles, clinicRoles } from './repository';
@@ -56,14 +62,16 @@ export async function dashboard(ctx: Context, unit: string) {
       ),
     0,
   );
-  const [next] = own
-    ? await query(
-        `SELECT a.starts_at,p.name AS patient_name FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.unit_id=$2 AND pr.metadata->>'user_id'=$3 AND a.status IN('SCHEDULED','ARRIVED') AND a.ends_at>now() ORDER BY a.starts_at LIMIT 1`,
-        [ctx.tenantId, unit, own],
-      )
-    : [];
+  const [next] =
+    own && (!ctx.modules || ctx.modules.includes('agenda'))
+      ? await query(
+          `SELECT a.starts_at,p.name AS patient_name FROM appointments a JOIN professionals pr ON pr.id=a.professional_id AND pr.tenant_id=a.tenant_id JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.unit_id=$2 AND pr.metadata->>'user_id'=$3 AND a.status IN('SCHEDULED','ARRIVED') AND a.ends_at>now() ORDER BY a.starts_at LIMIT 1`,
+          [ctx.tenantId, unit, own],
+        )
+      : [];
   const payout =
-    financeRoles.includes(ctx.role) || ctx.role === 'CLINICIAN'
+    financeRoles.includes(ctx.role) ||
+    (ctx.role === 'CLINICIAN' && (!ctx.modules || ctx.modules.includes('repasses')))
       ? (await payouts(ctx, unit)).summary
       : null;
   const [inbox] = await query(
@@ -94,9 +102,9 @@ function professionalDayCapacity(rules: ClinicRules, day: number, workHours: Wor
   if (!workHours?.[String(day)]) return dayCapacity(rules, day);
   const w = dayWindow(rules, day, false, workHours);
   if (!w) return 0;
-  const lunch =
-    w.breakStart !== null
-      ? Math.max(0, Math.min(w.close, w.breakEnd!) - Math.max(w.open, w.breakStart))
-      : 0;
-  return w.close - w.open - lunch;
+  let available = 0;
+  for (let minute = w.open; minute < w.close; minute += 5) {
+    if (fitsDay(rules, day, minute, 5, false, workHours)) available += 5;
+  }
+  return available;
 }

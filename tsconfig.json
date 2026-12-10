@@ -26,8 +26,7 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
-    "next-env.d.ts",
-    ".next-e2e/types/**/*.ts"
+    "next-env.d.ts"
   ],
-  "exclude": ["node_modules", "reference"]
+  "exclude": ["node_modules", "reference", ".next-e2e"]
 }

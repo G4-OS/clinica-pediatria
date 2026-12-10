@@ -3,6 +3,11 @@ import { SignJWT, jwtVerify } from 'jose';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { query, transaction } from './db';
+import {
+  clinicianModules,
+  clinicianRequestAllowed,
+  type ClinicianModule,
+} from './professional-access';
 import { ApiError } from './errors';
 export type Role = 'ADMIN' | 'MANAGEMENT' | 'RECEPTION' | 'CLINICIAN' | 'AUDIT' | 'FINANCE';
 export type Context = {
@@ -12,6 +17,7 @@ export type Context = {
   name: string;
   role: Role;
   unitIds: string[];
+  modules?: ClinicianModule[];
   mustChangePassword?: boolean;
 };
 // Com senha provisória, só o perfil (troca de senha), a sessão e os metadados ficam liberados.
@@ -85,7 +91,7 @@ export async function context(req: NextRequest, write = false): Promise<Context>
   if (!access) throw new ApiError(401, 'Sessão necessária.');
   const p = await verify(access);
   const [row] = await query(
-    `SELECT s.id,s.tenant_id,s.user_id,s.csrf_hash,u.name,u.must_change_password,m.role,ARRAY(SELECT x FROM unnest(m.unit_ids) x WHERE EXISTS(SELECT 1 FROM units un WHERE un.id=x AND un.active)) AS unit_ids FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.tenant_id=s.tenant_id WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.revoked_at IS NULL AND s.expires_at>now() AND m.active=true`,
+    `SELECT s.id,s.tenant_id,s.user_id,s.csrf_hash,u.name,u.must_change_password,m.role,(SELECT CASE WHEN p.active THEN p.registration->'modules' ELSE '[]'::jsonb END FROM professionals p WHERE m.role='CLINICIAN' AND p.tenant_id=m.tenant_id AND p.metadata->>'user_id'=s.user_id::text LIMIT 1) AS modules,ARRAY(SELECT x FROM unnest(m.unit_ids) x WHERE EXISTS(SELECT 1 FROM units un WHERE un.id=x AND un.active)) AS unit_ids FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.tenant_id=s.tenant_id WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.revoked_at IS NULL AND s.expires_at>now() AND m.active=true`,
     [p.sid, p.tid, p.sub],
   );
   if (!row) throw new ApiError(401, 'Sessão revogada.');
@@ -98,7 +104,23 @@ export async function context(req: NextRequest, write = false): Promise<Context>
   await rateLimit('session:' + row.id + (write ? ':write' : ':read'), write ? 60 : 300);
   if (row.must_change_password && !firstAccessPaths.some((p) => req.nextUrl.pathname.startsWith(p)))
     throw new ApiError(403, 'Defina uma nova senha em Meu perfil para continuar.');
+  const modules: ClinicianModule[] | undefined =
+    row.role === 'CLINICIAN' && Array.isArray(row.modules)
+      ? clinicianModules.filter((m) => row.modules.includes(m))
+      : undefined;
+  if (
+    modules &&
+    modules.length < clinicianModules.length &&
+    !clinicianRequestAllowed(
+      modules,
+      req.nextUrl.pathname,
+      req.method,
+      req.nextUrl.searchParams.get('kind'),
+    )
+  )
+    throw new ApiError(403, 'Este módulo não foi liberado para o profissional.');
   return {
+    modules,
     sessionId: row.id,
     tenantId: row.tenant_id,
     userId: row.user_id,

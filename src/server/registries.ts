@@ -1,3 +1,4 @@
+import { registryText } from '@/lib/schemas';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { query, transaction } from '@/lib/db';
@@ -89,7 +90,7 @@ const specialtySchema = z
 const competencySchema = z
   .object({
     code: code.optional(),
-    name: z.string().trim().min(2).max(120),
+    name: z.string().max(120).transform(registryText).pipe(z.string().min(2)),
     description: z.string().trim().max(600).default(''),
     synonyms: z.array(z.string().trim().min(1).max(80)).max(30).default([]),
     specialties: z.array(code).max(20).default([]),

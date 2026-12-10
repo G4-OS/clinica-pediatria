@@ -46,11 +46,13 @@ export function DeskCoreCard() {
     ? 'Consultando…'
     : !status.enabled
       ? 'Motor local (AI_ENGINE≠desk-core)'
-      : !status.configured
-        ? 'Variáveis DESK_CORE_* incompletas'
-        : status.online
-          ? 'Conectado'
-          : 'Desk Core fora do ar';
+      : !status.url
+        ? 'Corrija DESK_CORE_URL'
+        : !status.configured
+          ? 'Variáveis DESK_CORE_* incompletas'
+          : status.online
+            ? 'Conectado'
+            : 'Desk Core fora do ar';
   return (
     <div className="card agent-card">
       <span className="agent-icon">

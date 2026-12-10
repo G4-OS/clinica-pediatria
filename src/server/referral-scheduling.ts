@@ -1,3 +1,4 @@
+import { capacityConflict } from '@/lib/session-capacity';
 import { z } from 'zod';
 import { query, transaction } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
@@ -86,7 +87,7 @@ async function checker(
     roomIds = [...new Set(items.map((i) => i.room_id))];
   const busy: any[] = (
     await query(
-      `SELECT professional_id,room_id,patient_id,location,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND status NOT IN('CANCELLED','ABSENT') AND starts_at<$3::date::timestamptz AND ends_at>$2::date::timestamptz AND (professional_id=ANY($4::uuid[]) OR room_id=ANY($5::uuid[]) OR patient_id=$6)`,
+      `SELECT professional_id,room_id,patient_id,specialty,location,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND status NOT IN('CANCELLED','ABSENT') AND starts_at<$3::date::timestamptz AND ends_at>$2::date::timestamptz AND (professional_id=ANY($4::uuid[]) OR room_id=ANY($5::uuid[]) OR patient_id=$6)`,
       [ctx.tenantId, startDate, horizonEnd, profIds, roomIds, patientId],
     )
   ).map((a) => ({ ...a, s: new Date(a.starts_at).getTime(), e: new Date(a.ends_at).getTime() }));
@@ -119,7 +120,6 @@ async function checker(
   return (item: any, s: number, e: number, chosen: Chosen[]): string | null => {
     const home = item.modality === 'HOME',
       meta = item.professional_metadata || {},
-      limit = home ? 1 : item.shared_room ? item.capacity : 1,
       minutes = localMinutes(s, rules.timezone),
       dur = (e - s) / 60000,
       wd = localWeekday(s, rules.timezone);
@@ -144,14 +144,21 @@ async function checker(
         return 'o paciente já tem sessão neste horário' + when;
       if (offered.some((o) => overlaps(o, w)))
         return 'conflita com horários já propostos a esta família' + when;
-      if (here.filter((a) => a.professional_id === item.professional_id).length >= limit)
-        return 'profissional ocupado' + when;
-      if (
-        !home &&
-        here.filter((a) => a.room_id === item.room_id && a.location === 'CLINIC').length >=
-          item.capacity
-      )
-        return 'sala sem vaga' + when;
+      const conflict = capacityConflict(
+        {
+          professional_id: item.professional_id,
+          room_id: item.room_id,
+          patient_id: patientId,
+          specialty: item.specialty,
+          location: home ? 'HOME' : 'CLINIC',
+          starts_at: new Date(w.s),
+          ends_at: new Date(w.e),
+        },
+        here,
+        item.capacity,
+        item.shared_room,
+      );
+      if (conflict) return conflict + when;
     }
     return null;
   };
