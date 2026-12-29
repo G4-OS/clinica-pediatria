@@ -18,6 +18,7 @@ export function ProfessionalRecord({
   role,
   onClose,
   onEdit,
+  onAddAgenda,
   onSaved,
 }: {
   professional: Entity;
@@ -25,6 +26,7 @@ export function ProfessionalRecord({
   role: string;
   onClose: () => void;
   onEdit: (entity: Entity) => void;
+  onAddAgenda?: (entity: Entity, unitId: string) => void;
   onSaved: () => void;
 }) {
   const [record, setRecord] = useState<Entity | null>(null),
@@ -143,8 +145,8 @@ export function ProfessionalRecord({
                 )}
                 {record.hourly_rate !== undefined && (
                   <div>
-                    <strong>{currency(record.hourly_rate)}</strong>
-                    <small>Repasse por hora</small>
+                    <strong>{currency(record.monthly_rate ?? record.hourly_rate)}</strong>
+                    <small>{record.monthly_rate != null ? 'Repasse fixo mensal' : 'Repasse por hora'}</small>
                   </div>
                 )}
               </div>
@@ -178,7 +180,35 @@ export function ProfessionalRecord({
                   )}
                 </section>
               )}
-              <h3>Dias de atendimento</h3>
+              <h3>Unidades de atendimento</h3>
+              <ul>
+                {record.unit_agendas?.map(
+                  (u: { unit_id: string; name: string; active: boolean }) => (
+                    <li key={u.unit_id}>
+                      {u.name}
+                      {u.active ? '' : ' (agenda inativa)'}
+                    </li>
+                  ),
+                )}
+              </ul>
+              {manager &&
+                record.active &&
+                onAddAgenda &&
+                meta.units
+                  .filter(
+                    (u) =>
+                      !record.unit_agendas?.some((a: { unit_id: string }) => a.unit_id === u.id),
+                  )
+                  .map((u) => (
+                    <Button
+                      key={u.id}
+                      variant="secondary"
+                      onClick={() => onAddAgenda(record, u.id)}
+                    >
+                      Adicionar agenda em {u.name}
+                    </Button>
+                  ))}
+              <h3>Dias de atendimento nesta unidade</h3>
               <div className="tags">
                 {(record.metadata?.work_days || [1, 2, 3, 4, 5, 6]).map((d: number) => (
                   <span className="tag" key={d}>

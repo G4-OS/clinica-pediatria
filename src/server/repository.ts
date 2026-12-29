@@ -247,7 +247,7 @@ export async function list(ctx: Context, resource: string, params: URLSearchPara
     (['RECEPTION', 'CLINICIAN', 'AUDIT'].includes(ctx.role) || !canReadModule(ctx, 'profissionais'))
       ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version'
       : resource === 'professionals' && ctx.role === 'FINANCE'
-        ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version,x.hourly_rate,x.metadata'
+        ? 'x.id,x.tenant_id,x.unit_id,x.room_id,x.name,x.specialty,x.contract,x.active,x.competencies,x.version,x.hourly_rate,x.monthly_rate,x.metadata'
         : 'x.*';
   const join =
     resource === 'appointments'

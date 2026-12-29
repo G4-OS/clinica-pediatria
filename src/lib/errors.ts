@@ -20,6 +20,29 @@ export function failure(e: unknown) {
       { status: e.status, headers: e.status === 429 ? { 'Retry-After': '60' } : {} },
     );
   if (
+    e &&
+    typeof e === 'object' &&
+    'constraint' in e &&
+    e.constraint === 'appointment_cross_unit_overlap'
+  )
+    return NextResponse.json(
+      { error: 'O profissional já tem atendimento em outra unidade nesse horário.' },
+      { status: 409 },
+    );
+  if (
+    typeof e === 'object' &&
+    e &&
+    'constraint' in e &&
+    e.constraint === 'professionals_one_monthly_agenda'
+  )
+    return NextResponse.json(
+      {
+        error:
+          'O fixo mensal deste profissional já está cadastrado em outra agenda. Cadastre o valor apenas na unidade responsável pelo pagamento.',
+      },
+      { status: 409 },
+    );
+  if (
     typeof e === 'object' &&
     e &&
     'code' in e &&

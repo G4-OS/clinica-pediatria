@@ -35,7 +35,7 @@ export function ProfessionalsPage() {
       label: 'Competências',
       render: (r) => r.competencies.join(' · ') || 'A conferir',
     },
-    { key: 'hourly_rate', label: 'Repasse / hora', render: (r) => currency(r.hourly_rate) },
+    { key: 'hourly_rate', label: 'Repasse', render: (r) => r.monthly_rate != null ? `${currency(r.monthly_rate)} / mês` : `${currency(r.hourly_rate)} / hora` },
   ];
   // Valor de repasse só aparece para quem tem acesso ao financeiro.
   const visibleColumns = meta.financial ? columns : columns.filter((c) => c.key !== 'hourly_rate');
@@ -94,6 +94,23 @@ export function ProfessionalsPage() {
           onClose={() => setProfessional(null)}
           onEdit={(entity) => {
             setEditor({ resource: 'professionals', entity });
+            setProfessional(null);
+          }}
+          onAddAgenda={(source, destination) => {
+            setEditor({
+              resource: 'professionals',
+              preset: {
+                source_agenda_id: source.id,
+                unit_id: destination,
+                name: source.name,
+                specialty: source.specialty,
+                contract: source.contract,
+                competencies: source.competencies,
+                ...(source.registration
+                  ? { registration: { ...source.registration, termination: '' } }
+                  : {}),
+              },
+            });
             setProfessional(null);
           }}
           onSaved={notifyChange}

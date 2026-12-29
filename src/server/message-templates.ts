@@ -43,6 +43,13 @@ export const systemTemplates: TemplateDef[] = [
     content: 'Olá, {responsavel}! Há uma possibilidade de vaga para {paciente}. {detalhes}',
   },
   {
+    id: 'monthly_payout_mirror',
+    name: 'Espelho de repasse fixo mensal',
+    variables: ['profissional', 'valor'],
+    content:
+      'Olá, {profissional}! Seu espelho de repasse fixo mensal está disponível. Confira o valor de {valor} na plataforma.',
+  },
+  {
     id: 'payout_mirror',
     name: 'Espelho de repasse ao profissional',
     variables: ['profissional', 'sessoes', 'valor'],

@@ -46,6 +46,10 @@ export function PayoutBoard({
     dates = period.from && period.to ? { period_from: period.from, period_to: period.to } : {};
   const status: Record<string, string> = {
     EMPTY: 'Sem sessões elegíveis',
+    SELECT_MONTH: 'Selecione o período de fechamento mensal',
+    CLOSED: 'Competência já lançada',
+    HOURLY_PAID: 'Período já contém repasse por hora',
+    BEFORE_ADMISSION: 'Competência anterior à admissão',
     INTERNAL: 'Em conferência interna',
     SENT: 'Aguardando conferência do profissional',
     CONFIRMED: 'Conferido pelo profissional',
@@ -116,7 +120,7 @@ export function PayoutBoard({
     return (
       <Button
         variant="secondary"
-        disabled={r.review_status === 'EMPTY'}
+        disabled={!['INTERNAL', 'CONTESTED'].includes(r.review_status)}
         onClick={() => setReview({ row: r, action: 'SEND' })}
       >
         Preparar espelho
@@ -183,7 +187,7 @@ export function PayoutBoard({
           <MetricCard
             title="Total a repassar"
             value={currency(summary.total_amount)}
-            detail={`${summary.eligible_sessions} sessões elegíveis ainda não lançadas`}
+            detail={`${summary.eligible_sessions} sessões elegíveis · ${summary.monthly_contracts ?? 0} repasses mensais`}
             icon={Wallet}
           />
           <MetricCard
@@ -214,10 +218,24 @@ export function PayoutBoard({
             onClick={() =>
               downloadCsv(
                 'repasses-aprovados.csv',
-                ['Profissional', 'Período inicial', 'Período final', 'Sessões', 'Valor aprovado'],
+                [
+                  'Profissional',
+                  'Período inicial',
+                  'Período final',
+                  'Modalidade',
+                  'Sessões',
+                  'Valor aprovado',
+                ],
                 rows
                   .filter((r) => r.review_status === 'APPROVED')
-                  .map((r) => [r.name, period.from, period.to, r.sessions, r.amount]),
+                  .map((r) => [
+                    r.name,
+                    period.from,
+                    period.to,
+                    r.monthly_rate != null ? 'Fixo mensal' : 'Por hora',
+                    r.monthly_rate != null ? '' : r.sessions,
+                    r.amount,
+                  ]),
               )
             }
           >
@@ -227,9 +245,9 @@ export function PayoutBoard({
         )}
       </div>
       <div className="note">
-        Somente atendimentos comprovados entram no espelho. Documentos PJ e conferência são
-        obrigatórios para aprovar. O envio ao profissional e o pagamento são registrados
-        manualmente.
+        O repasse por hora considera os atendimentos comprovados. Para o fixo mensal, selecione o
+        período de fechamento da clínica. Documentos PJ e conferência são obrigatórios para aprovar.
+        O envio ao profissional e o pagamento são registrados manualmente.
       </div>
       <DataTable
         rows={rows}
@@ -244,7 +262,10 @@ export function PayoutBoard({
                 <button className="table-name" onClick={() => setMirror(r)}>
                   {r.name}
                 </button>
-                <small>{labels[r.specialty] || r.specialty}</small>
+                <small>
+                  {labels[r.specialty] || r.specialty} ·{' '}
+                  {r.monthly_rate != null ? 'Fixo mensal' : 'Por hora'}
+                </small>
               </>
             ),
           },
@@ -295,7 +316,8 @@ export function PayoutBoard({
       {review && (
         <Dialog title={actionTitle[review.action]} onClose={() => setReview(null)}>
           <p>
-            <strong>{review.row.name}</strong> · {review.row.sessions} sessões ·{' '}
+            <strong>{review.row.name}</strong> ·{' '}
+            {review.row.monthly_rate != null ? 'Fixo mensal' : `${review.row.sessions} sessões`} ·{' '}
             {currency(review.row.amount)}
           </p>
           <p className="note">

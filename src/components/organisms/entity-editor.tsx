@@ -40,7 +40,8 @@ export function EntityEditor({
   const { meta } = useWorkspaceContext();
   const access = meta.user.modulePermissions;
   const editRates = !access || access.financeiro === 'write' || access.repasses === 'write';
-  const [selectedUnit, setSelectedUnit] = useState<string>(entity?.unit_id || unitId);
+  const [monthly, setMonthly] = useState(entity?.monthly_rate != null);
+  const [selectedUnit, setSelectedUnit] = useState<string>(entity?.unit_id || preset?.unit_id || unitId);
   const [otherRooms, setOtherRooms] = useState<{ unit: string; rooms: Entity[] }>({
     unit: '',
     rooms: [],
@@ -180,13 +181,25 @@ export function EntityEditor({
     };
   }
   if (resource === 'professionals') {
-    schema = schemas.professionalSchema;
+    schema = z.preprocess((value) => {
+      const { payout_mode, ...data } = value as Record<string, any>;
+      if (!editRates) return { ...data, hourly_rate: 0 };
+      return payout_mode === 'MONTHLY'
+        ? {
+            ...data,
+            hourly_rate: 0,
+            monthly_rate: data.monthly_rate ?? 0,
+            metadata: { ...data.metadata, session_rate_30: 0 },
+          }
+        : { ...data, monthly_rate: null };
+    }, schemas.professionalSchema);
     title = 'profissional';
     fields = [
       {
         name: 'name',
         label: 'Nome completo',
         heading: 'Dados cadastrais',
+        readOnly: !!preset?.source_agenda_id,
         normalize: schemas.registryText,
       },
       { name: 'registration.tax_id', label: 'CPF ou CNPJ' },
@@ -208,11 +221,14 @@ export function EntityEditor({
       },
       {
         name: 'unit_id',
-        label: 'Unidade de atuação',
+        label: 'Unidade de atendimento desta agenda',
+        hint: 'A sala, os dias e os horários deste cadastro valem para a unidade selecionada.',
         heading: 'Atuação profissional',
         type: 'select',
         options: meta.units
-          .filter((u) => !entity || entity.unit_id === u.id)
+          .filter((u) =>
+            preset?.source_agenda_id ? u.id === preset.unit_id : !entity || entity.unit_id === u.id,
+          )
           .map((u) => ({ value: u.id, label: u.name })),
         changed: setSelectedUnit,
         clearOnChange: ['room_id'],
@@ -232,6 +248,23 @@ export function EntityEditor({
           { value: 'PJ', label: 'Pessoa jurídica' },
           { value: 'CLT', label: 'CLT' },
         ],
+      },
+      {
+        name: 'payout_mode',
+        label: 'Modalidade de repasse',
+        type: 'select',
+        options: [
+          { value: 'HOURLY', label: 'Por hora' },
+          { value: 'MONTHLY', label: 'Fixo mensal' },
+        ],
+        changed: (value) => setMonthly(value === 'MONTHLY'),
+      },
+      {
+        name: 'monthly_rate',
+        label: 'Repasse fixo mensal (R$)',
+        type: 'number',
+        step: '0.01',
+        hint: 'Pago uma vez por competência do PJ, inclusive quando atende em várias unidades. Cadastre o fixo na unidade responsável pelo pagamento.',
       },
       { name: 'hourly_rate', label: 'Repasse por hora (R$)', type: 'number', step: '0.01' },
       {
@@ -293,10 +326,12 @@ export function EntityEditor({
         hint: 'Separe os nomes por vírgula. O provisionamento de contas é feito em cada sistema externo.',
       },
     ];
-    if (!editRates)
-      fields = fields.filter(
-        (field) => field.name !== 'hourly_rate' && field.name !== 'metadata.session_rate_30',
-      );
+    fields = fields.filter((f) => {
+      if (f.name === 'payout_mode') return editRates;
+      if (f.name === 'monthly_rate') return editRates && monthly;
+      if (['hourly_rate','metadata.session_rate_30'].includes(f.name)) return editRates && !monthly;
+      return true;
+    });
     if (access && access.usuarios !== 'write')
       fields = fields.filter(
         (field) => field.name !== 'registration.modules' && field.name !== 'registration.systems',
@@ -313,6 +348,8 @@ export function EntityEditor({
         ...entity?.registration,
       },
       contract: entity?.contract || 'PJ',
+      payout_mode: monthly ? 'MONTHLY' : 'HOURLY',
+      monthly_rate: entity?.monthly_rate != null ? Number(entity.monthly_rate) : undefined,
       hourly_rate: editRates ? (entity?.hourly_rate ?? '') : 0,
       competencies: entity?.competencies || [],
       metadata: {
@@ -666,7 +703,7 @@ export function EntityEditor({
         defaults={{
           ...defaults,
           ...Object.fromEntries(
-            Object.entries(preset || {}).filter(([key]) => key !== 'proposal_conversation'),
+            Object.entries(preset || {}).filter(([key]) => key !== 'proposal_conversation' && key !== 'source_agenda_id'),
           ),
         }}
         label={
@@ -680,6 +717,7 @@ export function EntityEditor({
           const { change_reason, ...record } = data;
           if (resource === 'professionals' && entity && !editRates) {
             delete record.hourly_rate;
+            delete record.monthly_rate;
             delete record.metadata.session_rate_30;
           }
           if (entity)
@@ -704,7 +742,13 @@ export function EntityEditor({
               patient_id: record.patient_id,
               appointments,
             });
-          } else await post(resource, record);
+          } else
+            await post(
+              resource,
+              preset?.source_agenda_id
+                ? { ...record, source_agenda_id: preset.source_agenda_id }
+                : record,
+            );
           add(
             preset?.proposal_conversation
               ? 'Proposta preparada. Registre o aceite e aprove em WhatsApp → Propostas.'

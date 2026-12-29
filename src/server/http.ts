@@ -210,6 +210,14 @@ export async function availability(ctx: Context, params: URLSearchParams) {
     "SELECT professional_id,room_id,specialty,location,patient_id,starts_at,ends_at FROM appointments WHERE tenant_id=$1 AND unit_id=$2 AND (starts_at AT TIME ZONE $4)::date=$3 AND status NOT IN('CANCELLED','ABSENT')",
     [ctx.tenantId, unit, date, rules.timezone],
   );
+  const away = await query(
+    `SELECT p.id AS professional_id,a.starts_at,a.ends_at FROM professionals p
+     JOIN appointments a ON a.tenant_id=p.tenant_id AND a.professional_person_id=p.person_id AND a.unit_id<>p.unit_id
+     WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.active AND p.specialty=$3 AND a.status NOT IN ('CANCELLED','ABSENT')
+       AND a.starts_at < (($4::date+1)::timestamp AT TIME ZONE $5)
+       AND a.ends_at > ($4::date::timestamp AT TIME ZONE $5)`,
+    [ctx.tenantId, unit, specialty, date, rules.timezone],
+  );
   const weekday = weekdayOf(date);
   let age = params.get('age') ? z.coerce.number().min(0).max(120).parse(params.get('age')) : null;
   const competency = params.get('competency')?.trim().toLowerCase().slice(0, 100) || '';
@@ -238,6 +246,7 @@ export async function availability(ctx: Context, params: URLSearchParams) {
     'SELECT professional_id,starts_at,ends_at FROM professional_absences WHERE tenant_id=$1 AND unit_id=$2 AND status=\x27ACTIVE\x27 AND starts_at<($3::date+2)::timestamptz AND ends_at>=($3::date-1)::timestamptz',
     [ctx.tenantId, unit, date],
   );
+  const blockedIntervals = [...absences, ...away];
   return {
     data: professionals
       .filter((p) => age === null || (age >= p.min_age && age <= p.max_age))
@@ -264,7 +273,7 @@ export async function availability(ctx: Context, params: URLSearchParams) {
             available =
               (!p.work_days.length || p.work_days.includes(weekday)) &&
               fitsDay(rules, weekday, m, duration, false, p.work_hours) &&
-              !absences.some(
+              !blockedIntervals.some(
                 (a) =>
                   a.professional_id === p.id &&
                   new Date(a.starts_at) < end &&

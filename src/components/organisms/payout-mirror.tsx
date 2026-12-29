@@ -58,7 +58,9 @@ export function PayoutMirror({
           <p>
             {period.from && period.to
               ? dateLabel(period.from) + ' a ' + dateLabel(period.to)
-              : 'Sessões concluídas ainda não vinculadas a uma conta a pagar'}
+              : data.current.monthly_rate != null
+                ? 'Selecione o período de fechamento mensal para calcular o espelho.'
+                : 'Sessões concluídas ainda não vinculadas a uma conta a pagar'}
           </p>
           <div className="tabs">
             <button
@@ -100,12 +102,28 @@ export function PayoutMirror({
                 },
               ]}
             />
+          ) : data.current.monthly_rate != null && data.current.base_amount <= 0 ? (
+            <p>
+              {(
+                {
+                  CLOSED:
+                    'Esta competência já foi lançada. Consulte a conta a pagar no histórico de pagamentos.',
+                  HOURLY_PAID: 'Já existe um repasse por hora nesta competência.',
+                  BEFORE_ADMISSION: 'Esta competência é anterior à admissão do profissional.',
+                } as Record<string, string>
+              )[data.current.review_status] ??
+                'Escolha um período mensal completo na tela de repasses para gerar o espelho.'}
+            </p>
           ) : (
             <>
               <div className="mini-metrics">
                 <div>
                   <strong>{currency(data.current.base_amount)}</strong>
-                  <small>Sessões elegíveis</small>
+                  <small>
+                    {data.current.monthly_rate != null
+                      ? 'Fixo mensal disponível'
+                      : 'Sessões elegíveis'}
+                  </small>
                 </div>
                 <div>
                   <strong>{currency(data.current.adjustment_amount)}</strong>
@@ -138,29 +156,40 @@ export function PayoutMirror({
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td>Sessões de 1 hora</td>
-                      <td>{data.current.sessions_60}</td>
-                      <td>{currency(data.current.hourly_rate)}</td>
-                      <td>{currency(data.current.sessions_60 * data.current.hourly_rate)}</td>
-                    </tr>
-                    <tr>
-                      <td>Sessões de 30 min</td>
-                      <td>{data.current.sessions_30}</td>
-                      <td>
-                        {currency(
-                          Number(data.current.metadata.session_rate_30) ||
-                            data.current.hourly_rate / 2,
-                        )}
-                      </td>
-                      <td>
-                        {currency(
-                          data.current.sessions_30 *
-                            (Number(data.current.metadata.session_rate_30) ||
-                              data.current.hourly_rate / 2),
-                        )}
-                      </td>
-                    </tr>
+                    {data.current.monthly_rate != null ? (
+                      <tr>
+                        <td>Fixo mensal</td>
+                        <td>{data.current.base_amount > 0 ? 1 : 0}</td>
+                        <td>{currency(data.current.monthly_rate)}</td>
+                        <td>{currency(data.current.base_amount)}</td>
+                      </tr>
+                    ) : (
+                      <>
+                        <tr>
+                          <td>Sessões de 1 hora</td>
+                          <td>{data.current.sessions_60}</td>
+                          <td>{currency(data.current.hourly_rate)}</td>
+                          <td>{currency(data.current.sessions_60 * data.current.hourly_rate)}</td>
+                        </tr>
+                        <tr>
+                          <td>Sessões de 30 min</td>
+                          <td>{data.current.sessions_30}</td>
+                          <td>
+                            {currency(
+                              Number(data.current.metadata.session_rate_30) ||
+                                data.current.hourly_rate / 2,
+                            )}
+                          </td>
+                          <td>
+                            {currency(
+                              data.current.sessions_30 *
+                                (Number(data.current.metadata.session_rate_30) ||
+                                  data.current.hourly_rate / 2),
+                            )}
+                          </td>
+                        </tr>
+                      </>
+                    )}
                     {data.current.adjustments.map((a: Entity) => (
                       <tr key={a.id}>
                         <td>
@@ -189,51 +218,72 @@ export function PayoutMirror({
                   </tbody>
                 </table>
               </div>
-              <h3 className="section-title">Sessões e retenções do período</h3>
-              <DataTable
-                rows={data.sessions}
-                total={data.sessions.length}
-                page={1}
-                columns={[
-                  { key: 'starts_at', label: 'Data', render: (r) => dateLabel(r.starts_at) },
-                  { key: 'patient_name', label: 'Paciente' },
-                  {
-                    key: 'status',
-                    label: 'Elegibilidade',
-                    render: (r) => (
-                      <Badge
-                        value={
-                          r.audit_status === 'APPROVED' && !r.financial_hold
-                            ? 'APPROVED'
-                            : 'PENDING'
-                        }
-                        label={
-                          r.financial_hold
-                            ? 'Contestada'
-                            : r.audit_status === 'APPROVED'
-                              ? 'Elegível'
-                              : 'Retida pela auditoria'
-                        }
-                      />
-                    ),
-                  },
-                  { key: 'amount', label: 'Valor da sessão', render: (r) => currency(r.amount) },
-                ]}
-              />
+              {data.current.monthly_rate == null && (
+                <>
+                  <h3 className="section-title">Sessões e retenções do período</h3>
+                  <DataTable
+                    rows={data.sessions}
+                    total={data.sessions.length}
+                    page={1}
+                    columns={[
+                      { key: 'starts_at', label: 'Data', render: (r) => dateLabel(r.starts_at) },
+                      { key: 'patient_name', label: 'Paciente' },
+                      {
+                        key: 'status',
+                        label: 'Elegibilidade',
+                        render: (r) => (
+                          <Badge
+                            value={
+                              r.audit_status === 'APPROVED' && !r.financial_hold
+                                ? 'APPROVED'
+                                : 'PENDING'
+                            }
+                            label={
+                              r.financial_hold
+                                ? 'Contestada'
+                                : r.audit_status === 'APPROVED'
+                                  ? 'Elegível'
+                                  : 'Retida pela auditoria'
+                            }
+                          />
+                        ),
+                      },
+                      {
+                        key: 'amount',
+                        label: 'Valor da sessão',
+                        render: (r) => currency(r.amount),
+                      },
+                    ]}
+                  />
+                </>
+              )}
               <div className="actions wrap">
                 <Button
                   variant="secondary"
                   onClick={() =>
                     downloadCsv(
                       'espelho-' + row.name + '.csv',
-                      ['Paciente', 'Data', 'Auditoria', 'Bloqueio', 'Valor'],
-                      data.sessions.map((a: Entity) => [
-                        a.patient_name,
-                        a.starts_at,
-                        a.audit_status,
-                        a.financial_hold ? 'Sim' : 'Não',
-                        a.amount,
-                      ]),
+                      data.current.monthly_rate != null
+                        ? ['Composição', 'Início', 'Fim', 'Valor']
+                        : ['Paciente', 'Data', 'Auditoria', 'Bloqueio', 'Valor'],
+                      data.current.monthly_rate != null
+                        ? [
+                            ['Fixo mensal', period.from, period.to, data.current.base_amount],
+                            ...data.current.adjustments.map((a: Entity) => [
+                              a.reason,
+                              period.from,
+                              period.to,
+                              a.amount,
+                            ]),
+                            ['Total', period.from, period.to, data.current.amount],
+                          ]
+                        : data.sessions.map((a: Entity) => [
+                            a.patient_name,
+                            a.starts_at,
+                            a.audit_status,
+                            a.financial_hold ? 'Sim' : 'Não',
+                            a.amount,
+                          ]),
                     )
                   }
                 >
@@ -268,7 +318,9 @@ export function PayoutMirror({
                 )}
                 {manage &&
                   data.current.review_status !== 'APPROVED' &&
-                  data.current.sessions > 0 && (
+                  ['INTERNAL', 'SENT', 'CONFIRMED', 'CONTESTED'].includes(
+                    data.current.review_status,
+                  ) && (
                     <Button variant="secondary" onClick={() => setAdjust(!adjust)}>
                       Aplicar ajuste justificado
                     </Button>

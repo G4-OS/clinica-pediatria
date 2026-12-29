@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { outsideMonthlyPayout } from './payout-period';
 import { assertSessionCapacity, checkExtraConstraints, appointmentHooks } from './scheduling';
 import { assertLedgerEditable } from './operational-lifecycle';
 import { recordVersion, ensureBaseline } from './lifecycle';
@@ -155,6 +156,11 @@ async function validateRelations(
     }
   }
   if (resource === 'professionals') {
+    if (data.monthly_rate != null) {
+      if (data.contract !== 'PJ') throw new ApiError(422, 'O fechamento de repasses atende a vínculos PJ.');
+      data.hourly_rate = 0;
+      (data.metadata as Record<string, unknown>).session_rate_30 = 0;
+    }
     const room = await scopeRow(c, ctx, 'rooms', String(data.room_id));
     if (!room.active) {
       const {
@@ -270,10 +276,14 @@ export async function createWithClient(
   if (!(resource in schemas)) throw new ApiError(404, 'Recurso não encontrado.');
   const key = resource as keyof typeof schemas;
   permit(ctx, writeRoles[key]);
-  const parsed = schemas[key].parse(input);
+  const { source_agenda_id: sourceAgendaId, ...parsed } =
+    resource === 'professionals'
+      ? s.professionalSchema.extend({ source_agenda_id: s.uuid.optional(), hourly_rate: s.professionalSchema.shape.hourly_rate.optional() }).parse(input)
+      : { source_agenda_id: undefined, ...schemas[key].parse(input) };
   if (resource === 'professionals' && !canAccessProfessionalFinance(ctx, true)) {
     const pro = parsed as z.infer<typeof s.professionalSchema>;
     if (
+      pro.monthly_rate ||
       pro.hourly_rate ||
       pro.metadata.session_rate_30 ||
       pro.metadata.pj_documents_confirmed ||
@@ -286,8 +296,24 @@ export async function createWithClient(
   }
   const data = { ...parsed } as Record<string, unknown>;
   {
-    if (resource === 'professionals') delete (data.metadata as Record<string, unknown>).user_id;
+    if (resource === 'professionals') {
+      delete (data.metadata as Record<string, unknown>).user_id;
+      if (data.monthly_rate == null && data.hourly_rate == null)
+        throw new ApiError(422, 'Informe o valor por hora.');
+    }
     await validateRelations(c, ctx, resource, data);
+    if (sourceAgendaId) {
+      const source = await scopeRow(c, ctx, 'professionals', sourceAgendaId, true);
+      if (!source.active) throw new ApiError(422, 'A agenda de origem está inativa.');
+      const assigned = await c.query(
+        'SELECT 1 FROM professionals WHERE tenant_id=$1 AND person_id=$2 AND unit_id=$3',
+        [ctx.tenantId, source.person_id, data.unit_id],
+      );
+      if (assigned.rowCount)
+        throw new ApiError(409, 'Este profissional já tem uma agenda nesta unidade.');
+      data.person_id = source.person_id;
+      data.name = source.name;
+    }
     const columns = Object.keys(data);
     const values = [
       ctx.tenantId,
@@ -359,6 +385,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
       const metadata = data.metadata as Record<string, unknown>;
       if (!canAccessProfessionalFinance(ctx, true)) {
         data.hourly_rate = current.hourly_rate;
+        data.monthly_rate = current.monthly_rate;
         for (const field of [
           'session_rate_30',
           'pj_documents_confirmed',
@@ -368,6 +395,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
           else delete metadata[field];
         }
       } else if (data.hourly_rate === undefined) data.hourly_rate = current.hourly_rate;
+      if (data.monthly_rate === undefined) data.monthly_rate = current.monthly_rate;
       // A conta vinculada é administrada em Usuários e acessos.
       if (current.metadata.user_id) metadata.user_id = current.metadata.user_id;
       else delete metadata.user_id;
@@ -559,6 +587,13 @@ export async function detail(ctx: Context, resource: string, id: string) {
         ).rows,
       };
     if (resource === 'professionals') {
+      row.unit_agendas = (
+        await c.query(
+          `SELECT p.unit_id,u.name,p.active FROM professionals p JOIN units u ON u.tenant_id=p.tenant_id AND u.id=p.unit_id
+         WHERE p.tenant_id=$1 AND p.person_id=$2 AND p.unit_id=ANY($3::uuid[]) ORDER BY u.name`,
+          [ctx.tenantId, row.person_id, ctx.unitIds],
+        )
+      ).rows;
       row.caseload_count = (
         await c.query(
           'SELECT count(DISTINCT patient_id)::int AS count FROM appointments WHERE tenant_id=$1 AND professional_id=$2 AND unit_id=ANY($3::uuid[])',
@@ -591,6 +626,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
       if (!managers.includes(ctx.role)) delete row.registration;
       if (!financeRoles.includes(ctx.role)) {
         delete row.hourly_rate;
+        delete row.monthly_rate;
         const m = row.metadata;
         row.metadata = {
           min_age: m.min_age,
@@ -1001,31 +1037,37 @@ export async function command(
       const rules = await tenantRules(ctx.tenantId, c);
       if (p.contract !== 'PJ' || !p.active || p.unit_id !== d.unit_id)
         throw new ApiError(422, 'Profissional PJ e unidade válidos são obrigatórios.');
-      const { rows: sessions } = await c.query(
-        `SELECT a.*,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END AS payout_amount FROM appointments a WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND a.audit_status='APPROVED' AND a.financial_hold=false AND a.arrived_at IS NOT NULL AND a.evolution IS NOT NULL AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) ORDER BY a.id FOR UPDATE`,
-        [
-          ctx.tenantId,
-          id,
-          p.hourly_rate,
-          d.period_from || null,
-          d.period_to || null,
-          Number(p.metadata.session_rate_30) ||
-            (Number(p.hourly_rate) * rules.half_session_minutes) / 60,
-          rules.half_session_minutes,
-        ],
-      );
-      if (!sessions.length || Number(p.hourly_rate) <= 0)
+      // Agendas em unidades diferentes podem pertencer à mesma pessoa.
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [p.person_id]);
+      const fixed = p.monthly_rate != null;
+      const { rows: sessions } = fixed
+        ? { rows: [] }
+        : await c.query(
+            `SELECT a.*,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END AS payout_amount FROM appointments a WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND a.audit_status='APPROVED' AND a.financial_hold=false AND a.arrived_at IS NOT NULL AND a.evolution IS NOT NULL AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) AND ${outsideMonthlyPayout} ORDER BY a.id FOR UPDATE`,
+            [
+              ctx.tenantId,
+              id,
+              p.hourly_rate,
+              d.period_from || null,
+              d.period_to || null,
+              Number(p.metadata.session_rate_30) ||
+                (Number(p.hourly_rate) * rules.half_session_minutes) / 60,
+              rules.half_session_minutes,
+            ],
+          );
+      if (!fixed && (!sessions.length || Number(p.hourly_rate) <= 0))
         throw new ApiError(422, 'Não há sessões elegíveis ou valor por hora configurado.');
       const approved = await requireApprovedPayout(c, ctx, id, p.unit_id, {
         from: d.period_from,
         to: d.period_to,
       });
-      const amount =
-        Math.round(
-          (sessions.reduce((sum, a) => sum + Number(a.payout_amount), 0) +
-            Number(approved.adjustment_amount)) *
-            100,
-        ) / 100;
+      const amount = fixed
+        ? Number(approved.amount)
+        : Math.round(
+            (sessions.reduce((sum, a) => sum + Number(a.payout_amount), 0) +
+              Number(approved.adjustment_amount)) *
+              100,
+          ) / 100;
       const {
         rows: [ledger],
       } = await c.query(
@@ -1033,7 +1075,9 @@ export async function command(
         [
           ctx.tenantId,
           p.unit_id,
-          'Repasse PJ · ' + p.name + ' · ' + sessions.length + ' sessões',
+          fixed
+            ? `Repasse fixo mensal · ${p.name} · ${d.period_to!.slice(0, 7)}`
+            : 'Repasse PJ · ' + p.name + ' · ' + sessions.length + ' sessões',
           amount,
           p.name,
           d.period_to || null,
@@ -1041,6 +1085,11 @@ export async function command(
           rules.payout_due_day,
         ],
       );
+      if (fixed)
+        await c.query(
+          `INSERT INTO monthly_payouts(tenant_id,person_id,professional_id,ledger_id,period_from,period_to,base_amount) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [ctx.tenantId, p.person_id, id, ledger.id, d.period_from, d.period_to, p.monthly_rate],
+        );
       if (approved.adjustments.length)
         await c.query(
           'UPDATE payout_adjustments SET ledger_id=$3 WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND ledger_id IS NULL',

@@ -101,7 +101,7 @@ export async function archiveRecord(ctx: Context, input: unknown) {
 async function payoutLinked(c: import('pg').PoolClient, ctx: Context, id: string) {
   return !!(
     await c.query(
-      'SELECT 1 FROM payout_items WHERE tenant_id=$1 AND ledger_id=$2 UNION SELECT 1 FROM payout_adjustments WHERE tenant_id=$1 AND ledger_id=$2 LIMIT 1',
+      'SELECT 1 FROM payout_items WHERE tenant_id=$1 AND ledger_id=$2 UNION SELECT 1 FROM payout_adjustments WHERE tenant_id=$1 AND ledger_id=$2 UNION SELECT 1 FROM monthly_payouts WHERE tenant_id=$1 AND ledger_id=$2 LIMIT 1',
       [ctx.tenantId, id],
     )
   ).rowCount;
