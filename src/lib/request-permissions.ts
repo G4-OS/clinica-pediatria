@@ -32,6 +32,7 @@ export function restrictProfessionalFields(ctx: Scope, row: Record<string, any>)
   if (!canAccessProfessionalFinance(ctx)) {
     delete row.hourly_rate;
     delete row.monthly_rate;
+    delete row.session_rate;
     if (row.metadata) {
       delete row.metadata.session_rate_30;
       delete row.metadata.pj_documents_confirmed;

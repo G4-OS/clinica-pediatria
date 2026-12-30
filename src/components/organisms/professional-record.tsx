@@ -4,7 +4,8 @@ import { RecordActions, RemoveDocumentButton } from './record-lifecycle';
 import { z } from 'zod';
 import { api, post, fetchAll } from '@/lib/client';
 import { labels } from '@/lib/schemas';
-import { currency, type Entity } from '@/lib/types';
+import type { Entity } from '@/lib/types';
+import { payoutRateLabel, payoutModes, payoutMode } from '@/lib/payout-mode';
 import { useNotices } from '@/stores/workspace';
 import { useWorkspaceContext } from '../templates/workspace-context';
 import { Dialog } from '../molecules/dialog';
@@ -145,8 +146,8 @@ export function ProfessionalRecord({
                 )}
                 {record.hourly_rate !== undefined && (
                   <div>
-                    <strong>{currency(record.monthly_rate ?? record.hourly_rate)}</strong>
-                    <small>{record.monthly_rate != null ? 'Repasse fixo mensal' : 'Repasse por hora'}</small>
+                    <strong>{payoutRateLabel(record)}</strong>
+                    <small>{payoutModes[payoutMode(record)]}</small>
                   </div>
                 )}
               </div>

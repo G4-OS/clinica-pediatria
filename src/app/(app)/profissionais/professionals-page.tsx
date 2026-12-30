@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { labels, specialtyOptions } from '@/lib/schemas';
-import { currency, type Entity } from '@/lib/types';
+import { payoutRateLabel } from '@/lib/payout-mode';
+import type { Entity } from '@/lib/types';
 import { canManageClinic } from '@/lib/navigation';
 import { Badge } from '@/components/atoms/badge';
 import { Button } from '@/components/atoms/button';
@@ -35,7 +36,7 @@ export function ProfessionalsPage() {
       label: 'Competências',
       render: (r) => r.competencies.join(' · ') || 'A conferir',
     },
-    { key: 'hourly_rate', label: 'Repasse', render: (r) => r.monthly_rate != null ? `${currency(r.monthly_rate)} / mês` : `${currency(r.hourly_rate)} / hora` },
+    { key: 'hourly_rate', label: 'Repasse', render: (r) => payoutRateLabel(r) },
   ];
   // Valor de repasse só aparece para quem tem acesso ao financeiro.
   const visibleColumns = meta.financial ? columns : columns.filter((c) => c.key !== 'hourly_rate');

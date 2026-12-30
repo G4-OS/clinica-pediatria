@@ -82,6 +82,7 @@ const fieldNames: Record<string, string> = {
   room_id: 'Sala',
   specialty: 'Especialidade',
   contract: 'Vínculo',
+  session_rate: 'Valor por sessão',
   monthly_rate: 'Repasse fixo mensal',
   hourly_rate: 'Valor da hora',
   competencies: 'Competências',

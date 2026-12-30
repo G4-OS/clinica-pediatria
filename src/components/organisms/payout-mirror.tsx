@@ -118,13 +118,16 @@ export function PayoutMirror({
             <>
               <div className="mini-metrics">
                 <div>
-                  <strong>{currency(data.current.base_amount)}</strong>
+                  <strong>{currency(data.current.monthly_rate != null ? data.current.fixed_amount : data.current.variable_amount)}</strong>
                   <small>
                     {data.current.monthly_rate != null
                       ? 'Fixo mensal disponível'
                       : 'Sessões elegíveis'}
                   </small>
                 </div>
+                {data.current.monthly_rate != null && data.current.session_rate != null && (
+                  <div><strong>{currency(data.current.variable_amount)}</strong><small>Variável por sessão</small></div>
+                )}
                 <div>
                   <strong>{currency(data.current.adjustment_amount)}</strong>
                   <small>Ajustes justificados</small>
@@ -156,14 +159,23 @@ export function PayoutMirror({
                     </tr>
                   </thead>
                   <tbody>
-                    {data.current.monthly_rate != null ? (
+                    {data.current.monthly_rate != null && (
                       <tr>
                         <td>Fixo mensal</td>
-                        <td>{data.current.base_amount > 0 ? 1 : 0}</td>
+                        <td>{data.current.fixed_amount > 0 ? 1 : 0}</td>
                         <td>{currency(data.current.monthly_rate)}</td>
-                        <td>{currency(data.current.base_amount)}</td>
+                        <td>{currency(data.current.fixed_amount)}</td>
                       </tr>
-                    ) : (
+                    )}
+                    {data.current.session_rate != null && (
+                      <tr>
+                        <td>Variável por sessão</td>
+                        <td>{data.current.sessions}</td>
+                        <td>{currency(data.current.session_rate)}</td>
+                        <td>{currency(data.current.variable_amount)}</td>
+                      </tr>
+                    )}
+                    {data.current.monthly_rate == null && data.current.session_rate == null && (
                       <>
                         <tr>
                           <td>Sessões de 1 hora</td>
@@ -218,7 +230,7 @@ export function PayoutMirror({
                   </tbody>
                 </table>
               </div>
-              {data.current.monthly_rate == null && (
+              {(data.current.monthly_rate == null || data.current.session_rate != null) && (
                 <>
                   <h3 className="section-title">Sessões e retenções do período</h3>
                   <DataTable
@@ -268,7 +280,8 @@ export function PayoutMirror({
                         : ['Paciente', 'Data', 'Auditoria', 'Bloqueio', 'Valor'],
                       data.current.monthly_rate != null
                         ? [
-                            ['Fixo mensal', period.from, period.to, data.current.base_amount],
+                            ['Fixo mensal', period.from, period.to, data.current.fixed_amount],
+                            ...(data.current.session_rate != null ? [['Variável por sessão', period.from, period.to, data.current.variable_amount]] : []),
                             ...data.current.adjustments.map((a: Entity) => [
                               a.reason,
                               period.from,

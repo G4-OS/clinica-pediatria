@@ -161,6 +161,9 @@ export const professionalSchema = z
     room_id: uuid,
     contract: z.enum(['PJ', 'CLT']),
     competencies: z.array(z.string().min(2).max(80)).max(30).default([]),
+    session_rate: requiredNumber(
+      z.number({ error: 'Informe o valor por sessão.' }).positive('Informe um valor por sessão maior que zero.').max(100000).multipleOf(0.01),
+    ).nullable().optional(),
     monthly_rate: requiredNumber(
       z
         .number({ error: 'Informe o valor mensal.' })

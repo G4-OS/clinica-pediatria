@@ -9,6 +9,7 @@ import { fromLocalInput } from '@/lib/timezone';
 import { viewTimezone } from '@/lib/view-timezone';
 import type { Entity, Lookups } from '@/lib/types';
 import { RecordActions, ProceduresButton } from './record-lifecycle';
+import { payoutMode, payoutModes } from '@/lib/payout-mode';
 import * as schemas from '@/lib/schemas';
 import { post, patch } from '@/lib/client';
 import { useNotices } from '@/stores/workspace';
@@ -40,7 +41,7 @@ export function EntityEditor({
   const { meta } = useWorkspaceContext();
   const access = meta.user.modulePermissions;
   const editRates = !access || access.financeiro === 'write' || access.repasses === 'write';
-  const [monthly, setMonthly] = useState(entity?.monthly_rate != null);
+  const [mode, setMode] = useState<string>(payoutMode(entity || {}));
   const [selectedUnit, setSelectedUnit] = useState<string>(entity?.unit_id || preset?.unit_id || unitId);
   const [otherRooms, setOtherRooms] = useState<{ unit: string; rooms: Entity[] }>({
     unit: '',
@@ -184,14 +185,15 @@ export function EntityEditor({
     schema = z.preprocess((value) => {
       const { payout_mode, ...data } = value as Record<string, any>;
       if (!editRates) return { ...data, hourly_rate: 0 };
-      return payout_mode === 'MONTHLY'
+      return payout_mode && payout_mode !== 'HOURLY'
         ? {
             ...data,
             hourly_rate: 0,
-            monthly_rate: data.monthly_rate ?? 0,
+            monthly_rate: payout_mode === 'SESSION' ? null : data.monthly_rate ?? 0,
+            session_rate: payout_mode === 'MONTHLY' ? null : data.session_rate ?? 0,
             metadata: { ...data.metadata, session_rate_30: 0 },
           }
-        : { ...data, monthly_rate: null };
+        : { ...data, monthly_rate: null, session_rate: null };
     }, schemas.professionalSchema);
     title = 'profissional';
     fields = [
@@ -253,11 +255,8 @@ export function EntityEditor({
         name: 'payout_mode',
         label: 'Modalidade de repasse',
         type: 'select',
-        options: [
-          { value: 'HOURLY', label: 'Por hora' },
-          { value: 'MONTHLY', label: 'Fixo mensal' },
-        ],
-        changed: (value) => setMonthly(value === 'MONTHLY'),
+        options: Object.entries(payoutModes).map(([value, label]) => ({ value, label })),
+        changed: setMode,
       },
       {
         name: 'monthly_rate',
@@ -265,6 +264,13 @@ export function EntityEditor({
         type: 'number',
         step: '0.01',
         hint: 'Pago uma vez por competência do PJ, inclusive quando atende em várias unidades. Cadastre o fixo na unidade responsável pelo pagamento.',
+      },
+      {
+        name: 'session_rate',
+        label: 'Repasse variável por sessão (R$)',
+        type: 'number',
+        step: '0.01',
+        hint: 'Valor por atendimento elegível, independentemente da duração da sessão.',
       },
       { name: 'hourly_rate', label: 'Repasse por hora (R$)', type: 'number', step: '0.01' },
       {
@@ -328,8 +334,9 @@ export function EntityEditor({
     ];
     fields = fields.filter((f) => {
       if (f.name === 'payout_mode') return editRates;
-      if (f.name === 'monthly_rate') return editRates && monthly;
-      if (['hourly_rate','metadata.session_rate_30'].includes(f.name)) return editRates && !monthly;
+      if (f.name === 'monthly_rate') return editRates && (mode === 'MONTHLY' || mode === 'COMBINED');
+      if (f.name === 'session_rate') return editRates && (mode === 'SESSION' || mode === 'COMBINED');
+      if (['hourly_rate','metadata.session_rate_30'].includes(f.name)) return editRates && mode === 'HOURLY';
       return true;
     });
     if (access && access.usuarios !== 'write')
@@ -348,7 +355,8 @@ export function EntityEditor({
         ...entity?.registration,
       },
       contract: entity?.contract || 'PJ',
-      payout_mode: monthly ? 'MONTHLY' : 'HOURLY',
+      payout_mode: payoutMode(entity || {}),
+      session_rate: entity?.session_rate ?? undefined,
       monthly_rate: entity?.monthly_rate != null ? Number(entity.monthly_rate) : undefined,
       hourly_rate: editRates ? (entity?.hourly_rate ?? '') : 0,
       competencies: entity?.competencies || [],
@@ -718,6 +726,7 @@ export function EntityEditor({
           if (resource === 'professionals' && entity && !editRates) {
             delete record.hourly_rate;
             delete record.monthly_rate;
+            delete record.session_rate;
             delete record.metadata.session_rate_30;
           }
           if (entity)

@@ -1,4 +1,5 @@
 'use client';
+import { payoutMode, payoutModes } from '@/lib/payout-mode';
 import { useState } from 'react';
 import { Wallet, LockKeyhole, UserCheck, CheckCircle2 } from 'lucide-react';
 import { z } from 'zod';
@@ -232,8 +233,8 @@ export function PayoutBoard({
                     r.name,
                     period.from,
                     period.to,
-                    r.monthly_rate != null ? 'Fixo mensal' : 'Por hora',
-                    r.monthly_rate != null ? '' : r.sessions,
+                    payoutModes[payoutMode(r)],
+                    payoutMode(r) === 'MONTHLY' ? '' : r.sessions,
                     r.amount,
                   ]),
               )
@@ -245,7 +246,7 @@ export function PayoutBoard({
         )}
       </div>
       <div className="note">
-        O repasse por hora considera os atendimentos comprovados. Para o fixo mensal, selecione o
+        O variável considera as sessões elegíveis. No combinado, ele é somado ao fixo mensal. Para incluir o fixo, selecione o
         período de fechamento da clínica. Documentos PJ e conferência são obrigatórios para aprovar.
         O envio ao profissional e o pagamento são registrados manualmente.
       </div>
@@ -264,7 +265,7 @@ export function PayoutBoard({
                 </button>
                 <small>
                   {labels[r.specialty] || r.specialty} ·{' '}
-                  {r.monthly_rate != null ? 'Fixo mensal' : 'Por hora'}
+                  {payoutModes[payoutMode(r)]}
                 </small>
               </>
             ),
@@ -317,7 +318,7 @@ export function PayoutBoard({
         <Dialog title={actionTitle[review.action]} onClose={() => setReview(null)}>
           <p>
             <strong>{review.row.name}</strong> ·{' '}
-            {review.row.monthly_rate != null ? 'Fixo mensal' : `${review.row.sessions} sessões`} ·{' '}
+            {payoutModes[payoutMode(review.row)]} ·{' '}
             {currency(review.row.amount)}
           </p>
           <p className="note">

@@ -32,7 +32,10 @@ export async function payoutRows(
   const rules = await tenantRules(ctx.tenantId, c);
   const cycle = dates.to ? payoutPeriod(rules, new Date(dates.to + 'T12:00:00')) : null;
   const fullCycle = !!cycle && dates.from === cycle.from && dates.to === cycle.to;
-  const sql = `SELECT p.id,p.name,p.specialty,p.hourly_rate,p.monthly_rate,p.metadata,
+  const sessionValue = `coalesce(p.session_rate,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$6::int*60
+    THEN coalesce(nullif((p.metadata->>'session_rate_30')::numeric,0),p.hourly_rate*$6::int/60)
+    ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*p.hourly_rate END)`;
+  const sql = `SELECT p.id,p.name,p.specialty,p.hourly_rate,p.monthly_rate,p.session_rate,p.metadata,
     CASE WHEN p.monthly_rate IS NOT NULL AND $7 THEN EXISTS (
       SELECT 1 FROM monthly_payouts mp WHERE mp.tenant_id=p.tenant_id AND mp.person_id=p.person_id
       AND daterange(mp.period_from,mp.period_to,'[]') && daterange($3::date,$4::date,'[]')
@@ -47,16 +50,16 @@ export async function payoutRows(
  count(*) FILTER(WHERE ${eligible} AND extract(epoch FROM(a.ends_at-a.starts_at))=3600) AS sessions_60,
  count(*) FILTER(WHERE ${eligible} AND extract(epoch FROM(a.ends_at-a.starts_at))=$6::int*60) AS sessions_30,
  count(*) FILTER(WHERE NOT(${eligible})) AS retained_sessions,
- round(sum(CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$6::int*60 THEN coalesce(nullif((p.metadata->>'session_rate_30')::numeric,0),p.hourly_rate*$6::int/60) ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*p.hourly_rate END) FILTER(WHERE ${eligible}),2) AS amount,
- round(sum(CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$6::int*60 THEN coalesce(nullif((p.metadata->>'session_rate_30')::numeric,0),p.hourly_rate*$6::int/60) ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*p.hourly_rate END) FILTER(WHERE NOT(${eligible})),2) AS retained_amount,
+ round(sum(${sessionValue}) FILTER(WHERE ${eligible}),2) AS amount,
+ round(sum(${sessionValue}) FILTER(WHERE NOT(${eligible})),2) AS retained_amount,
  jsonb_agg(jsonb_build_array(a.id,a.starts_at,a.ends_at,p.hourly_rate,p.metadata->>'session_rate_30') ORDER BY a.id) FILTER(WHERE ${eligible}) AS snapshot
- FROM appointments a WHERE p.monthly_rate IS NULL AND ${outsideMonthlyPayout} AND a.tenant_id=p.tenant_id AND a.unit_id=p.unit_id AND a.professional_id=p.id AND a.status='COMPLETED' AND ($3::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $3 AND $4) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id))t ON true
+ FROM appointments a WHERE (p.monthly_rate IS NULL OR (p.session_rate IS NOT NULL AND $7)) AND ${outsideMonthlyPayout} AND a.tenant_id=p.tenant_id AND a.unit_id=p.unit_id AND a.professional_id=p.id AND a.status='COMPLETED' AND ($3::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $3 AND $4) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id))t ON true
  LEFT JOIN LATERAL(SELECT sum(ad.amount) AS total,jsonb_agg(jsonb_build_object('id',ad.id,'amount',ad.amount,'reason',ad.reason,'created_at',ad.created_at,'reverses_id',ad.reverses_id,'reversed',EXISTS(SELECT 1 FROM payout_adjustments rv WHERE rv.reverses_id=ad.id)) ORDER BY ad.created_at) AS items FROM payout_adjustments ad WHERE ad.tenant_id=p.tenant_id AND ad.unit_id=p.unit_id AND ad.professional_id=p.id AND ad.ledger_id IS NULL AND ($3::date IS NULL OR ad.period_from=$3 AND ad.period_to=$4))adj ON true
  LEFT JOIN payout_reviews r ON r.tenant_id=p.tenant_id AND r.unit_id=p.unit_id AND r.professional_id=p.id
  WHERE p.tenant_id=$1 AND p.unit_id=$2 AND p.contract='PJ' AND p.active=true
  AND (p.monthly_rate IS NOT NULL OR NOT EXISTS (
    SELECT 1 FROM professionals payer WHERE payer.tenant_id=p.tenant_id AND payer.person_id=p.person_id
-   AND payer.active AND payer.monthly_rate IS NOT NULL
+   AND payer.active AND payer.monthly_rate IS NOT NULL AND payer.session_rate IS NULL
  )) AND ($5::text IS NULL OR p.metadata->>'user_id'=$5) ORDER BY p.name`;
   const args = [
     ctx.tenantId,
@@ -73,21 +76,28 @@ export async function payoutRows(
     let unavailable: string | null = null;
     if (fixed) {
       if (!fullCycle) unavailable = 'SELECT_MONTH';
-      else if (r.monthly_closed) unavailable = 'CLOSED';
-      else if (r.hourly_paid) unavailable = 'HOURLY_PAID';
+      else if (r.monthly_closed && !(r.session_rate != null && r.sessions > 0)) unavailable = 'CLOSED';
+      else if (r.hourly_paid && r.session_rate == null) unavailable = 'HOURLY_PAID';
       else if (r.before_admission) unavailable = 'BEFORE_ADMISSION';
     }
-    const base = fixed ? (unavailable ? 0 : Number(r.monthly_rate)) : r.amount;
+    const fixedAmount = fixed && !unavailable && !r.monthly_closed ? Number(r.monthly_rate) : 0;
+    const variableAmount = unavailable ? 0 : Number(r.amount);
+    const base = Math.round((fixedAmount + variableAmount) * 100) / 100;
     const snapshot = createHash('sha256')
       .update(
         JSON.stringify({
           ...(fixed ? { monthly_rate: r.monthly_rate } : { sessions: r.eligible_snapshot }),
+          ...(r.session_rate != null ? {
+            fixed_amount: fixedAmount,
+            session_rate: r.session_rate,
+            sessions: r.eligible_snapshot,
+          } : {}),
           adjustments: r.adjustments,
           period: dates,
         }),
       )
       .digest('hex');
-    const eligibleForReview = fixed || (r.sessions > 0 && Number(r.hourly_rate) > 0);
+    const eligibleForReview = fixed || (r.sessions > 0 && Number(r.session_rate ?? r.hourly_rate) > 0);
     const review_status =
       unavailable ??
       (eligibleForReview
@@ -106,6 +116,8 @@ export async function payoutRows(
     } = r;
     return {
       ...rest,
+      fixed_amount: fixedAmount,
+      variable_amount: variableAmount,
       base_amount: base,
       amount: unavailable
         ? 0
@@ -129,7 +141,7 @@ export async function payouts(ctx: Context, unit: string, range: PayoutPeriod = 
       retained_amount: sum('retained_amount'),
       retained_sessions: sum('retained_sessions'),
       eligible_sessions: sum('sessions'),
-      monthly_contracts: data.filter((r) => r.monthly_rate != null && r.base_amount > 0).length,
+      monthly_contracts: data.filter((r) => r.fixed_amount > 0).length,
       confirmed: data.filter((r) => r.review_status === 'CONFIRMED').length,
       approved: data.filter((r) => r.review_status === 'APPROVED').length,
       professionals: data.length,
@@ -162,7 +174,7 @@ export async function reviewPayout(ctx: Context, id: string, input: unknown) {
         422,
         'Selecione uma competência completa, em aberto, a partir da admissão e sem repasse por hora já lançado.',
       );
-    if (!row || (row.monthly_rate == null && (!row.sessions || Number(row.hourly_rate) <= 0)))
+    if (!row || (row.monthly_rate == null && (!row.sessions || Number(row.session_rate ?? row.hourly_rate) <= 0)))
       throw new ApiError(422, 'Não há sessões elegíveis para conferência.');
     if (row.snapshot !== d.snapshot)
       throw new ApiError(409, 'As sessões ou valores mudaram. Atualize e confira novamente.');
@@ -213,7 +225,7 @@ export async function reviewPayout(ctx: Context, id: string, input: unknown) {
           id,
           renderTemplate(
             await settingsValue(c, ctx.tenantId),
-            row.monthly_rate != null ? 'monthly_payout_mirror' : 'payout_mirror',
+            row.monthly_rate != null && row.session_rate == null ? 'monthly_payout_mirror' : 'payout_mirror',
             {
               profissional: p.name,
               sessoes: String(row.sessions),
@@ -295,11 +307,11 @@ export async function payoutDetails(ctx: Context, id: string, range: PayoutPerio
     const dates = period(range);
     const half = (await tenantRules(ctx.tenantId, c)).half_session_minutes;
     const sessions =
-      p.monthly_rate != null
+      p.monthly_rate != null && (p.session_rate == null || current.review_status === 'SELECT_MONTH')
         ? []
         : (
             await c.query(
-              `SELECT a.id,a.starts_at,a.ends_at,a.status,a.audit_status,a.financial_hold,a.reason,p.name AS patient_name,round(CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END,2)::float AS amount FROM appointments a JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) AND ${outsideMonthlyPayout} ORDER BY a.starts_at`,
+              `SELECT a.id,a.starts_at,a.ends_at,a.status,a.audit_status,a.financial_hold,a.reason,p.name AS patient_name,round(coalesce($8::numeric,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END),2)::float AS amount FROM appointments a JOIN patients p ON p.id=a.patient_id AND p.tenant_id=a.tenant_id WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) AND ${outsideMonthlyPayout} ORDER BY a.starts_at`,
               [
                 ctx.tenantId,
                 id,
@@ -308,6 +320,7 @@ export async function payoutDetails(ctx: Context, id: string, range: PayoutPerio
                 dates.to,
                 Number(p.metadata.session_rate_30) || (Number(p.hourly_rate) * half) / 60,
                 half,
+                p.session_rate,
               ],
             )
           ).rows;
@@ -365,11 +378,12 @@ export async function sendPayoutMirror(ctx: Context, id: string, range: PayoutPe
         ? ` de ${dayLabel(dates.from)} a ${dayLabel(dates.to)}.`
         : ' (sessões ainda não pagas).'),
     '',
-    ...(current.monthly_rate != null
+    ...(current.monthly_rate != null && current.session_rate == null
       ? []
       : ['Sessões:', ...(lines.length ? lines : ['- Nenhuma sessão no período.'])]),
     '',
-    `${current.monthly_rate != null ? 'Repasse fixo mensal' : 'Sessões elegíveis'}: ${brl(current.base_amount)}`,
+    ...(current.monthly_rate != null ? [`Repasse fixo mensal: ${brl(current.fixed_amount)}`] : []),
+    ...(current.monthly_rate == null || current.session_rate != null ? [`Sessões elegíveis: ${brl(current.variable_amount)}`] : []),
     `Ajustes justificados: ${brl(current.adjustment_amount)}`,
     `Total do espelho: ${brl(current.amount)}`,
     '',

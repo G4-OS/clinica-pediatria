@@ -156,7 +156,7 @@ async function validateRelations(
     }
   }
   if (resource === 'professionals') {
-    if (data.monthly_rate != null) {
+    if (data.monthly_rate != null || data.session_rate != null) {
       if (data.contract !== 'PJ') throw new ApiError(422, 'O fechamento de repasses atende a vínculos PJ.');
       data.hourly_rate = 0;
       (data.metadata as Record<string, unknown>).session_rate_30 = 0;
@@ -283,6 +283,7 @@ export async function createWithClient(
   if (resource === 'professionals' && !canAccessProfessionalFinance(ctx, true)) {
     const pro = parsed as z.infer<typeof s.professionalSchema>;
     if (
+      pro.session_rate ||
       pro.monthly_rate ||
       pro.hourly_rate ||
       pro.metadata.session_rate_30 ||
@@ -298,7 +299,7 @@ export async function createWithClient(
   {
     if (resource === 'professionals') {
       delete (data.metadata as Record<string, unknown>).user_id;
-      if (data.monthly_rate == null && data.hourly_rate == null)
+      if (data.monthly_rate == null && data.session_rate == null && data.hourly_rate == null)
         throw new ApiError(422, 'Informe o valor por hora.');
     }
     await validateRelations(c, ctx, resource, data);
@@ -386,6 +387,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
       if (!canAccessProfessionalFinance(ctx, true)) {
         data.hourly_rate = current.hourly_rate;
         data.monthly_rate = current.monthly_rate;
+        data.session_rate = current.session_rate;
         for (const field of [
           'session_rate_30',
           'pj_documents_confirmed',
@@ -395,6 +397,7 @@ export async function update(ctx: Context, resource: string, id: string, input: 
           else delete metadata[field];
         }
       } else if (data.hourly_rate === undefined) data.hourly_rate = current.hourly_rate;
+      if (data.session_rate === undefined) data.session_rate = current.session_rate;
       if (data.monthly_rate === undefined) data.monthly_rate = current.monthly_rate;
       // A conta vinculada é administrada em Usuários e acessos.
       if (current.metadata.user_id) metadata.user_id = current.metadata.user_id;
@@ -627,6 +630,7 @@ export async function detail(ctx: Context, resource: string, id: string) {
       if (!financeRoles.includes(ctx.role)) {
         delete row.hourly_rate;
         delete row.monthly_rate;
+        delete row.session_rate;
         const m = row.metadata;
         row.metadata = {
           min_age: m.min_age,
@@ -1040,10 +1044,10 @@ export async function command(
       // Agendas em unidades diferentes podem pertencer à mesma pessoa.
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [p.person_id]);
       const fixed = p.monthly_rate != null;
-      const { rows: sessions } = fixed
+      const { rows: sessions } = fixed && p.session_rate == null
         ? { rows: [] }
         : await c.query(
-            `SELECT a.*,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END AS payout_amount FROM appointments a WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND a.audit_status='APPROVED' AND a.financial_hold=false AND a.arrived_at IS NOT NULL AND a.evolution IS NOT NULL AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) AND ${outsideMonthlyPayout} ORDER BY a.id FOR UPDATE`,
+            `SELECT a.*,coalesce($8::numeric,CASE WHEN extract(epoch FROM(a.ends_at-a.starts_at))=$7::int*60 THEN $6::numeric ELSE extract(epoch FROM(a.ends_at-a.starts_at))/3600*$3::numeric END) AS payout_amount FROM appointments a WHERE a.tenant_id=$1 AND a.professional_id=$2 AND a.status='COMPLETED' AND a.audit_status='APPROVED' AND a.financial_hold=false AND a.arrived_at IS NOT NULL AND a.evolution IS NOT NULL AND ($4::date IS NULL OR (a.starts_at AT TIME ZONE unit_tz(a.tenant_id,a.unit_id))::date BETWEEN $4 AND $5) AND NOT EXISTS(SELECT 1 FROM payout_items pi WHERE pi.tenant_id=a.tenant_id AND pi.appointment_id=a.id) AND ${outsideMonthlyPayout} ORDER BY a.id FOR UPDATE`,
             [
               ctx.tenantId,
               id,
@@ -1053,14 +1057,17 @@ export async function command(
               Number(p.metadata.session_rate_30) ||
                 (Number(p.hourly_rate) * rules.half_session_minutes) / 60,
               rules.half_session_minutes,
+              p.session_rate,
             ],
           );
-      if (!fixed && (!sessions.length || Number(p.hourly_rate) <= 0))
+      if (!fixed && (!sessions.length || Number(p.session_rate ?? p.hourly_rate) <= 0))
         throw new ApiError(422, 'Não há sessões elegíveis ou valor por hora configurado.');
       const approved = await requireApprovedPayout(c, ctx, id, p.unit_id, {
         from: d.period_from,
         to: d.period_to,
       });
+      if (sessions.length !== approved.sessions)
+        throw new ApiError(409, 'As sessões mudaram durante o fechamento. Confira novamente o espelho.');
       const amount = fixed
         ? Number(approved.amount)
         : Math.round(
@@ -1076,7 +1083,7 @@ export async function command(
           ctx.tenantId,
           p.unit_id,
           fixed
-            ? `Repasse fixo mensal · ${p.name} · ${d.period_to!.slice(0, 7)}`
+            ? `${p.session_rate == null ? 'Repasse fixo mensal' : approved.fixed_amount > 0 ? 'Repasse fixo mensal + sessões' : 'Repasse complementar por sessão'} · ${p.name} · ${d.period_to!.slice(0, 7)}`
             : 'Repasse PJ · ' + p.name + ' · ' + sessions.length + ' sessões',
           amount,
           p.name,
@@ -1085,10 +1092,10 @@ export async function command(
           rules.payout_due_day,
         ],
       );
-      if (fixed)
+      if (approved.fixed_amount > 0)
         await c.query(
-          `INSERT INTO monthly_payouts(tenant_id,person_id,professional_id,ledger_id,period_from,period_to,base_amount) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-          [ctx.tenantId, p.person_id, id, ledger.id, d.period_from, d.period_to, p.monthly_rate],
+          `INSERT INTO monthly_payouts(tenant_id,person_id,professional_id,ledger_id,period_from,period_to,base_amount,includes_variable_sessions) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [ctx.tenantId, p.person_id, id, ledger.id, d.period_from, d.period_to, approved.fixed_amount, p.session_rate != null],
         );
       if (approved.adjustments.length)
         await c.query(
